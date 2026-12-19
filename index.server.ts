@@ -1,3 +1,4 @@
+import { subscriptionSettings } from "./shared/subscriptions";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { getRunLogs, stopRun } from "./server/live";
 import { getMediaFile, getMediaIndex } from "./server/media";
@@ -20,7 +21,12 @@ import {
 } from "./shared/wandb";
 
 export default function contribute(server: PluginServerContext) {
-  server.handle(wandbStatusRpc, getWandbStatus);
+  const subscriptions = server.registerSettings(subscriptionSettings);
+  server.handle(wandbStatusRpc, async (input, context) => {
+    const settings = await subscriptions.read();
+    if (settings.status === "invalid") throw new Error(settings.error);
+    return getWandbStatus(input, context, [...new Set(settings.values.projects)]);
+  });
   server.handle(runHistoryRpc, getRunHistory);
   server.handle(projectsRpc, listProjects);
   server.handle(runsQueryRpc, queryRuns);

@@ -1,30 +1,32 @@
 import type { PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { ExternalLink, Loading, ScrollView, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { WandbRun } from "../shared/wandb";
+import { projectKey } from "../shared/subscriptions";
+import { isLive, type WandbStatus, type WandbRun } from "../shared/wandb";
 import { MAX_SELECTED } from "./model";
 import { openRunInWorkspace, openRunsInWorkspace, REPORTS_ID, SCREEN_ID } from "./navigation";
 import { LoggerList, RunList, StatusSummary } from "./runs";
-import { diffRuns, summarize, useNow, useWandbStatus } from "./state";
+import { displayRun, projectChanges } from "./notifications";
+import { ProjectSubscriptions } from "./subscriptions";
+import { summarize, useNow, useWandbStatus } from "./state";
 
 /** Toasts when runs start, finish, or crash, so agent training does not go unnoticed. */
-function useChangeToasts(runs: WandbRun[] | undefined, fetchedAt: string | null | undefined) {
+function useChangeToasts(status: WandbStatus | undefined) {
   const toast = useToast();
-  const previous = useRef<{ fetchedAt: string; runs: WandbRun[] } | null>(null);
+  const baselines = useRef(new Map<string, WandbRun[]>());
   useEffect(() => {
-    if (!runs || !fetchedAt || previous.current?.fetchedAt === fetchedAt) return;
-    if (previous.current) {
-      for (const change of diffRuns(previous.current.runs, runs)) {
-        toast.show(change.message, { variant: change.variant, durationMs: 8000 });
-      }
+    if (!status) return;
+    for (const change of projectChanges(baselines.current, status)) {
+      toast.show(change.message, { variant: change.variant, durationMs: 8000 });
     }
-    previous.current = { fetchedAt, runs };
-  }, [runs, fetchedAt, toast]);
+  }, [status, toast]);
 }
 
 export function WandbPopover({ theme, layout, openScreen, close }: PluginPopoverProps) {
-  const { data, isPending } = useWandbStatus();
+  const { data, isPending, error } = useWandbStatus();
+  const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const now = useNow(15_000);
   const open = (run: WandbRun) => {
     close();
@@ -39,18 +41,81 @@ export function WandbPopover({ theme, layout, openScreen, close }: PluginPopover
   };
   return (
     <View style={{ padding: 12, gap: 12, minWidth: layout.compact ? undefined : 360, backgroundColor: theme.colors.surface0 }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>Weights & Biases</Text>
-      {isPending || !data ? (
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>Weights & Biases</Text>
+        <Pressable accessibilityRole="button" onPress={() => setEditing(!editing)}>
+          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>{editing ? "Done" : "Subscriptions"}</Text>
+        </Pressable>
+      </View>
+      {editing ? (
+        <ScrollView style={{ maxHeight: 460 }}>
+          <ProjectSubscriptions theme={theme} />
+        </ScrollView>
+      ) : isPending ? (
         <View style={{ height: 80 }}>
           <Loading />
         </View>
+      ) : !data ? (
+        <Text style={{ color: theme.colors.statusDanger }}>{error?.message}</Text>
+      ) : !data.subscriptions.length ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+          Choose projects in Subscriptions to see runs and receive notifications.
+        </Text>
       ) : (
         <>
           <StatusSummary theme={theme} status={data} now={now} />
           <ScrollView style={{ maxHeight: 460 }}>
             <View style={{ gap: 12 }}>
+              {data.subscriptions.map((project) => {
+                const runs = data.runs.filter((run) => projectKey(run) === project).map(displayRun);
+                const showRuns = data.subscriptions.length === 1 || expanded === project;
+                const unavailable = data.unavailable?.includes(project);
+                const live = runs.filter(isLive).length;
+                return (
+                  <View key={project} style={{ gap: 6 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Pressable
+                        style={{ flex: 1 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Browse ${project}`}
+                        onPress={() => {
+                          close();
+                          openScreen({ screenId: SCREEN_ID, params: { project } });
+                        }}
+                      >
+                        <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: "600" }}>{project}</Text>
+                        <Text style={{ color: unavailable ? theme.colors.statusDanger : theme.colors.foregroundMuted, fontSize: 12 }}>
+                          {unavailable ? "Unavailable. Check project name and access." : `${live} live · ${runs.length - live} ended`}
+                        </Text>
+                      </Pressable>
+                      {data.subscriptions.length > 1 && runs.length > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: showRuns }}
+                          onPress={() => setExpanded(showRuns ? null : project)}
+                        >
+                          <Text style={{ color: theme.colors.accent, fontSize: 12 }}>{showRuns ? "Hide runs" : "Show runs"}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    {showRuns && !unavailable ? (
+                      <RunList
+                        theme={theme}
+                        runs={runs}
+                        now={now}
+                        onOpen={open}
+                        onOpenGroup={(group) =>
+                          openKeys(
+                            group[0]?.link?.workspaceId ?? null,
+                            group.map((run) => run.key),
+                          )
+                        }
+                      />
+                    ) : null}
+                  </View>
+                );
+              })}
               <LoggerList theme={theme} loggers={data.loggers} now={now} onOpen={openKeys} />
-              <RunList theme={theme} runs={data.runs} now={now} onOpen={open} onOpenGroup={(runs) => openKeys(runs[0]?.link?.workspaceId ?? null, runs.map((run) => run.key))} />
             </View>
           </ScrollView>
         </>
@@ -87,22 +152,25 @@ export function WandbPopover({ theme, layout, openScreen, close }: PluginPopover
 export function WandbSidebarItem({ theme, currentScreen, openPopover }: PluginSidebarItemProps) {
   const { data, error } = useWandbStatus();
   const now = useNow(30_000);
-  useChangeToasts(data?.error ? undefined : data?.runs, data?.fetchedAt);
+  useChangeToasts(data);
 
   let label = "W&B: …";
   let dot: string | null = null;
-  if (data) {
+  if (data && !data.subscriptions.length) {
+    label = "W&B: choose projects";
+  } else if (data) {
     const summary = summarize(data, now);
+    const scope = data.subscriptions.length === 1 ? data.subscriptions[0].split("/")[1] : `${data.subscriptions.length} projects`;
     const live = [summary.active ? `${summary.active} running` : null, summary.updating ? `${summary.updating} updating` : null].filter(Boolean);
     if (live.length === 0 && summary.waiting) live.push(`${summary.waiting} waiting`);
     if (live.length) {
-      label = `W&B: ${live.join(", ")}`;
+      label = `W&B: ${scope} · ${live.join(", ")}`;
       dot = summary.nonFinite > 0 ? theme.colors.statusDanger : summary.stale > 0 ? theme.colors.statusWarning : theme.colors.statusSuccess;
     } else {
-      label = "W&B: idle";
+      label = `W&B: ${scope} · idle`;
       if (summary.ended > 0) dot = theme.colors.foregroundMuted;
     }
-    if (summary.failedRecently > 0 || data.error) dot = theme.colors.statusDanger;
+    if (summary.failedRecently > 0 || data.error || data.unavailable?.length) dot = theme.colors.statusDanger;
   } else if (error) {
     label = "W&B: error";
     dot = theme.colors.statusDanger;

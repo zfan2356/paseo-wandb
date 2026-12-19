@@ -97,6 +97,8 @@ export const loggerSchema = z.object({
 export type Logger = z.infer<typeof loggerSchema>;
 
 export const wandbStatusSchema = z.object({
+  subscriptions: z.array(z.string()),
+  unavailable: z.array(z.string()).optional(),
   /** ISO time of the last successful fetch; null until one succeeds. */
   fetchedAt: z.string().nullable(),
   /** The W&B username the key belongs to. */

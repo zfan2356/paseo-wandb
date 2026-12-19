@@ -4,7 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect, useState } from "react";
 import { isActive, isLive, type RunState, runsByKeyRpc, type WandbRun, type WandbStatus, wandbStatusRpc } from "../shared/wandb";
 
-const STATUS_KEY = ["wandb-status"] as const;
+export const STATUS_KEY = ["wandb-status"] as const;
 const POLL_MS = 30_000;
 /** A running run with no heartbeat for this long is probably stuck or gone. */
 export const STALE_HEARTBEAT_MS = 5 * 60_000;
@@ -172,42 +172,4 @@ export const stepText = (run: WandbRun) => (run.step != null ? `step ${formatVal
 
 export function whereText(run: WandbRun): string {
   return [run.project, run.group, run.host].filter(Boolean).join(" · ");
-}
-
-export interface Change {
-  message: string;
-  variant: "info" | "warning" | "success" | "default";
-}
-
-/** What changed between two successful fetches, for toasts. */
-export function diffRuns(previous: WandbRun[], next: WandbRun[]): Change[] {
-  const before = new Map(previous.map((run) => [run.key, run]));
-  const changes: Change[] = [];
-  const started = next.filter((run) => !before.has(run.key) && isLive(run));
-  // A relay or sweep adds runs in bursts; one toast per project says enough.
-  if (started.length > 3) {
-    const projects = [...new Set(started.map((run) => run.project))];
-    changes.push({ message: `W&B: ${started.length} new runs in ${projects.join(", ")}`, variant: "info" });
-  } else {
-    for (const run of started) changes.push({ message: `W&B: ${run.name} started (${run.project})`, variant: "info" });
-  }
-  for (const run of next) {
-    const old = before.get(run.key);
-    if (!old) continue;
-    // Scripts that reopen runs flip them between running and finished on every update.
-    if (run.updating && (run.state === "finished" || old.state === "finished")) continue;
-    if (old.state !== run.state && run.state !== "unknown") {
-      changes.push({
-        message: `W&B: ${run.name} ${run.state}`,
-        variant: ENDED_BADLY.has(run.state) ? "warning" : run.state === "finished" ? "success" : "default",
-      });
-    } else if (isActive(run)) {
-      const newNonFinite = run.nonFinite.filter((key) => !old.nonFinite.includes(key));
-      if (newNonFinite.length) changes.push({ message: `W&B: ${run.name} logged NaN/Inf in ${newNonFinite.join(", ")}`, variant: "warning" });
-      if (run.stalledSeconds !== null && old.stalledSeconds === null) {
-        changes.push({ message: `W&B: ${run.name} has logged no new steps for ${duration(run.stalledSeconds)}`, variant: "warning" });
-      }
-    }
-  }
-  return changes;
 }

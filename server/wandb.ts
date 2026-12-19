@@ -16,6 +16,7 @@ import {
 } from "../shared/wandb";
 import { appUrl, batched, type Credentials, graphql, loadCredentials, WandbError } from "./api";
 import { isChartKey, numberOrNull, parseTime, RUN_FIELDS, type RawRun, toRun } from "./convert";
+import { representatives, statusFilters } from "./reporters";
 import { RunLinker } from "./links";
 
 // Every open surface polls; this keeps several windows and hosts to one round of W&B calls.
@@ -26,8 +27,7 @@ const VIEWER_CACHE_MS = 10 * 60_000;
 const PROJECTS_CACHE_MS = 60_000;
 /** Ended runs stay listed this long after their last heartbeat. */
 const RECENT_MS = 6 * 3600_000;
-const MAX_RUNS = 60;
-const RUNS_PER_PROJECT = 50;
+const MAX_SPARKLINES = 60;
 const SPARK_SAMPLES = 40;
 const HISTORY_SAMPLES = 300;
 const MAX_CHART_KEYS = 48;
@@ -40,6 +40,7 @@ interface Viewer {
 const linker = new RunLinker();
 let viewerCache: { at: number; baseUrl: string; viewer: Viewer } | null = null;
 let projectsCache: { at: number; baseUrl: string; projects: WandbProject[] } | null = null;
+let statusScope = "";
 let statusCache: { at: number; status: WandbStatus } | null = null;
 let inFlight: Promise<WandbStatus> | null = null;
 const historyCache = new Map<string, { at: number; history: RunHistory }>();
@@ -125,25 +126,6 @@ export async function workspaceLabels(ids: string[]): Promise<Map<string, string
   return labels;
 }
 
-async function fetchRuns(credentials: Credentials, projects: { entity: string; project: string }[]) {
-  const filters = JSON.stringify({
-    $or: [{ state: "running" }, { state: "pending" }, { heartbeatAt: { $gt: new Date(Date.now() - RECENT_MS).toISOString() } }],
-  });
-  const results = await batched<{ entity: string; project: string }, { runs: { edges: { node: RawRun }[] } | null }>(
-    credentials,
-    projects,
-    25,
-    (index) => `$e${index}: String!, $p${index}: String!`,
-    (index) =>
-      `project(name: $p${index}, entityName: $e${index}) { runs(first: ${RUNS_PER_PROJECT}, order: "-created_at", filters: $f) { edges { node { ${RUN_FIELDS} } } } }`,
-    ({ entity, project }, index) => ({ [`e${index}`]: entity, [`p${index}`]: project }),
-    { declarations: "$f: JSONString", variables: { f: filters } },
-  );
-  return projects.flatMap(({ entity, project }, index) =>
-    (results[index]?.runs?.edges ?? []).map(({ node }) => ({ entity, project, raw: node })),
-  );
-}
-
 /** Recent values of each run's headline metric, in one request. */
 async function fetchRecent(credentials: Credentials, runs: WandbRun[]): Promise<void> {
   const wanted = runs.filter((run) => run.headline);
@@ -171,25 +153,42 @@ async function fetchRecent(credentials: Credentials, runs: WandbRun[]): Promise<
   });
 }
 
-async function loadStatus(): Promise<WandbStatus> {
+async function loadStatus(subscriptions: string[]): Promise<WandbStatus> {
+  if (!subscriptions.length) {
+    return { subscriptions, fetchedAt: new Date().toISOString(), user: null, appUrl: "https://wandb.ai", runs: [], loggers: [], error: null };
+  }
   const credentials = await requireCredentials();
   const viewer = await getViewer(credentials);
-  const projects = await getProjects(credentials, viewer.entities);
   const app = appUrl(credentials.baseUrl);
-
-  const runs: WandbRun[] = (await fetchRuns(credentials, projects)).map(({ entity, project, raw }) => toRun(entity, project, raw, app, false));
+  const filters = statusFilters(new Date(Date.now() - RECENT_MS).toISOString());
+  const projects = subscriptions.map((key) => key.split("/"));
+  const results = await batched<string[], { runs: { edges: { node: RawRun }[] } | null }>(
+    credentials,
+    projects,
+    25,
+    (index) => `$e${index}: String!, $p${index}: String!`,
+    (index) =>
+      `project(name: $p${index}, entityName: $e${index}) { runs(first: 50, order: "-created_at", filters: $f) { edges { node { ${RUN_FIELDS} } } } }`,
+    ([entity, project], index) => ({ [`e${index}`]: entity, [`p${index}`]: project }),
+    { declarations: "$f: JSONString", variables: { f: filters } },
+  );
+  const unavailable = subscriptions.filter((_, i) => !results[i]?.runs);
+  const runs = projects.flatMap(([entity, project], i) => {
+    const rows = results[i]?.runs?.edges.map(({ node }) => node) ?? [];
+    return representatives(rows).map((raw) => toRun(entity, project, raw, app, false));
+  });
   runs.sort(
     (a, b) =>
       Number(isActive(b)) - Number(isActive(a)) ||
       Number(b.updating) - Number(a.updating) ||
       (parseTime(b.heartbeatAt) || parseTime(b.createdAt)) - (parseTime(a.heartbeatAt) || parseTime(a.createdAt)),
   );
-  runs.splice(MAX_RUNS);
 
-  const [{ links, loggers: found }] = await Promise.all([
+  const [{ links, loggers }] = await Promise.all([
     linker.resolve(runs.map((run) => ({ ...run, createdAt: parseTime(run.createdAt) }))),
-    fetchRecent(credentials, runs.filter(isLive)).catch((error) => console.error("Could not fetch recent values", error)),
+    fetchRecent(credentials, runs.filter(isLive).slice(0, MAX_SPARKLINES)).catch((error) => console.error("Could not fetch recent values", error)),
   ]);
+  const found = loggers.filter((logger) => runs.some((run) => logger.runIds.includes(run.id)));
   for (const run of runs) run.link = links.get(run.key) ?? null;
   // A run that a still-running local script created or reopened can still be added to, however
   // long the script waits between results, though W&B shows it finished. Scripts that finish exit.
@@ -214,20 +213,23 @@ async function loadStatus(): Promise<WandbStatus> {
   runs.sort((a, b) => Number(isLive(b)) - Number(isLive(a)));
   await labelRuns(runs);
   const labels = await workspaceLabels(found.flatMap((logger) => (logger.env.workspaceId ? [logger.env.workspaceId] : [])));
-  const loggers: Logger[] = found.map((logger) => ({
-    pid: logger.pid,
-    command: logger.command,
-    processCount: logger.processCount,
-    workspaceId: logger.env.workspaceId,
-    workspaceLabel: logger.env.workspaceId ? (labels.get(logger.env.workspaceId) ?? null) : null,
-    agentName: logger.agentName,
-    startedAt: new Date(logger.startedAt).toISOString(),
-    lastLogAt: logger.lastLogAt ? new Date(logger.lastLogAt).toISOString() : null,
-    runKeys: runs.filter((run) => logger.runIds.includes(run.id)).map((run) => run.key),
-    runCount: logger.runIds.length,
-  }));
+  const subscribedLoggers: Logger[] = found.map((logger) => {
+    const runKeys = runs.filter((run) => logger.runIds.includes(run.id)).map((run) => run.key);
+    return {
+      pid: logger.pid,
+      command: logger.command,
+      processCount: logger.processCount,
+      workspaceId: logger.env.workspaceId,
+      workspaceLabel: logger.env.workspaceId ? (labels.get(logger.env.workspaceId) ?? null) : null,
+      agentName: logger.agentName,
+      startedAt: new Date(logger.startedAt).toISOString(),
+      lastLogAt: logger.lastLogAt ? new Date(logger.lastLogAt).toISOString() : null,
+      runKeys,
+      runCount: runKeys.length,
+    };
+  });
 
-  return { fetchedAt: new Date().toISOString(), user: viewer.username, appUrl: app, runs, loggers, error: null };
+  return { subscriptions, unavailable, fetchedAt: new Date().toISOString(), user: viewer.username, appUrl: app, runs, loggers: subscribedLoggers, error: null };
 }
 
 const agentCache = new Map<string, { at: number; info: { workspaceId: string | null; title: string | null } | null }>();
@@ -280,20 +282,29 @@ export async function savedLinks(runs: WandbRun[]): Promise<void> {
 export async function getWandbStatus(
   { refresh }: RpcInput<typeof wandbStatusRpc>,
   context: PluginHandlerContext,
+  subscriptions: string[],
 ): Promise<RpcOutput<typeof wandbStatusRpc>> {
   useHandlerContext(context);
+  const scope = JSON.stringify(subscriptions);
+  if (statusScope !== scope) {
+    statusScope = scope;
+    statusCache = null;
+    inFlight = null;
+  }
   if (!refresh && statusCache && Date.now() - statusCache.at < STATUS_CACHE_MS) return statusCache.status;
-  inFlight ??= loadStatus()
+  if (inFlight) return inFlight;
+  const request = loadStatus(subscriptions)
     .then((status) => {
-      statusCache = { at: Date.now(), status };
+      if (inFlight === request) statusCache = { at: Date.now(), status };
       return status;
     })
     .catch((error: unknown) => {
       if (!(error instanceof WandbError)) console.error("W&B status failed", error);
       const message = error instanceof Error ? error.message : String(error);
-      const previous = statusCache?.status;
+      const previous = inFlight === request ? statusCache?.status : undefined;
       // Keep showing the last good list; record the failure time so the next poll retries.
       const status: WandbStatus = {
+        subscriptions,
         fetchedAt: previous?.fetchedAt ?? null,
         user: previous?.user ?? null,
         appUrl: previous?.appUrl ?? "https://wandb.ai",
@@ -301,13 +312,14 @@ export async function getWandbStatus(
         loggers: previous?.loggers ?? [],
         error: message,
       };
-      statusCache = { at: Date.now(), status };
+      if (inFlight === request) statusCache = { at: Date.now(), status };
       return status;
     })
     .finally(() => {
-      inFlight = null;
+      if (inFlight === request) inFlight = null;
     });
-  return inFlight;
+  inFlight = request;
+  return request;
 }
 
 type HistoryRow = Record<string, unknown>;
