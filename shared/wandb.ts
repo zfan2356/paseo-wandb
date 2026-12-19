@@ -158,7 +158,7 @@ export type WandbProject = z.infer<typeof projectSchema>;
 
 export const projectsRpc = defineRpc({
   name: "wandb.projects",
-  input: z.object({}),
+  input: z.object({ search: z.string().trim().max(200).optional() }),
   output: z.object({ projects: z.array(projectSchema) }),
 });
 

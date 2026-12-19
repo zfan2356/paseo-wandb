@@ -61,9 +61,9 @@ export async function getViewer(credentials: Credentials): Promise<Viewer> {
   return viewer;
 }
 
-/** Every project of the viewer's entities, most recently active first. */
-export async function getProjects(credentials: Credentials, entities: string[]): Promise<WandbProject[]> {
-  if (projectsCache && projectsCache.baseUrl === credentials.baseUrl && Date.now() - projectsCache.at < PROJECTS_CACHE_MS) {
+/** Recent projects, or projects matching a name on W&B, most recently active first. */
+export async function getProjects(credentials: Credentials, entities: string[], search = ""): Promise<WandbProject[]> {
+  if (!search && projectsCache && projectsCache.baseUrl === credentials.baseUrl && Date.now() - projectsCache.at < PROJECTS_CACHE_MS) {
     return projectsCache.projects;
   }
   const results = await batched<string, { edges: { node: { name: string; runCount: number | null; lastActive: string | null } }[] }>(
@@ -71,9 +71,9 @@ export async function getProjects(credentials: Credentials, entities: string[]):
     entities,
     10,
     (index) => `$e${index}: String!`,
-    // The 100 most recently active projects of each entity; older ones rarely hold live runs.
-    (index) => `projects(entityName: $e${index}, first: 100, order: "-lastActive") { edges { node { name runCount lastActive } } }`,
+    (index) => `projects(entityName: $e${index}, first: 100, order: "-lastActive"${search ? ", pattern: $search" : ""}) { edges { node { name runCount lastActive } } }`,
     (entity, index) => ({ [`e${index}`]: entity }),
+    search ? { declarations: "$search: String!", variables: { search } } : undefined,
   );
   const projects = entities
     .flatMap((entity, index) =>
@@ -85,7 +85,7 @@ export async function getProjects(credentials: Credentials, entities: string[]):
       })),
     )
     .sort((a, b) => (b.lastActive ?? "").localeCompare(a.lastActive ?? ""));
-  projectsCache = { at: Date.now(), baseUrl: credentials.baseUrl, projects };
+  if (!search) projectsCache = { at: Date.now(), baseUrl: credentials.baseUrl, projects };
   return projects;
 }
 

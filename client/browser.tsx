@@ -188,8 +188,17 @@ function ProjectPicker({ theme, projects, active, onPick }: {
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const needle = search.trim().toLowerCase();
-  const matches = open ? projects.filter(({ project }) => project.toLowerCase().includes(needle)) : [];
+  const needle = search.trim().slice(0, 200).toLowerCase();
+  const fetchProjects = useRpc(projectsRpc);
+  const found = useQuery({
+    queryKey: ["wandb-projects", needle],
+    queryFn: () => fetchProjects({ search: needle }),
+    enabled: open && needle.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const candidates = found.data?.projects ?? projects;
+  const matches = open ? candidates.filter(({ project }) => project.toLowerCase().includes(needle)) : [];
   const close = () => {
     setOpen(false);
     setSearch("");
@@ -209,9 +218,14 @@ function ProjectPicker({ theme, projects, active, onPick }: {
       </Pressable>
       {open ? (
         <>
-          <Field theme={theme} label="Search projects by name" placeholder="Search projects by name" value={search} onChange={setSearch} delayMs={0} />
+          <Field theme={theme} label="Search projects by name" placeholder="Search projects by name" value={search} onChange={setSearch} delayMs={200} />
           <ScrollView key={needle} nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 180, flexGrow: 0 }}>
-            {matches.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>No matching projects.</Text> : null}
+            {found.error ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.statusDanger, fontSize: 12 }}>Could not search W&B projects.</Text> : null}
+            {matches.length === 0 && !found.error ? (
+              <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                {found.isFetching ? "Searching projects…" : "No matching projects."}
+              </Text>
+            ) : null}
             {matches.map(({ entity, project }) => {
               const id = `${entity}/${project}`;
               const selected = id === active;

@@ -17,11 +17,11 @@ import { getProjects, getViewer, requireCredentials, savedLinks, useHandlerConte
 
 const PAGE_SIZE = 50;
 
-export async function listProjects(_input: RpcInput<typeof projectsRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof projectsRpc>> {
+export async function listProjects({ search }: RpcInput<typeof projectsRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof projectsRpc>> {
   useHandlerContext(context);
   const credentials = await requireCredentials();
   const viewer = await getViewer(credentials);
-  return { projects: await getProjects(credentials, viewer.entities) };
+  return { projects: await getProjects(credentials, viewer.entities, search) };
 }
 
 /** Match literal search text without interpreting regex operators. */
