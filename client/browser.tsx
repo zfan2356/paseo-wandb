@@ -1,5 +1,4 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { Loading, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -15,6 +14,7 @@ import {
   type WandbRun,
 } from "../shared/wandb";
 import { Chip, Field, LineKey, Segmented, Toggle } from "./controls";
+import { useInstanceRpc } from "./instance";
 import { MAX_SELECTED, runLabels, type Selection, seriesColor, seriesDash } from "./model";
 import { duration, formatValue, stateColor, useNow } from "./state";
 
@@ -189,7 +189,7 @@ function ProjectPicker({ theme, projects, active, onPick }: {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const needle = search.trim().slice(0, 200).toLowerCase();
-  const fetchProjects = useRpc(projectsRpc);
+  const fetchProjects = useInstanceRpc(projectsRpc);
   const found = useQuery({
     queryKey: ["wandb-projects", needle],
     queryFn: () => fetchProjects({ search: needle }),
@@ -268,8 +268,8 @@ export function RunsBrowser({
 }) {
   const toast = useToast();
   const now = useNow(60_000);
-  const fetchProjects = useRpc(projectsRpc);
-  const fetchRuns = useRpc(runsQueryRpc);
+  const fetchProjects = useInstanceRpc(projectsRpc);
+  const fetchRuns = useInstanceRpc(runsQueryRpc);
   const projects = useQuery({ queryKey: ["wandb-projects"], queryFn: () => fetchProjects({}), staleTime: 5 * 60_000, retry: 1 });
   const list = projects.data?.projects ?? [];
   // Deep links can target a project outside the recent projects list.

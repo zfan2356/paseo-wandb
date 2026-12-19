@@ -34,7 +34,7 @@ interface RawView {
   user: { username: string | null } | null;
 }
 
-let reportsCache: { at: number; reports: ReportSummary[] } | null = null;
+const reportsCache = new Map<string, { at: number; reports: ReportSummary[] }>();
 
 function reportUrl(app: string, entity: string, project: string, id: string, title: string): string {
   const slug = title.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "report";
@@ -55,10 +55,12 @@ function toSummary(app: string, entity: string, project: string, view: RawView):
   };
 }
 
-export async function listReports({ refresh }: RpcInput<typeof reportsRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof reportsRpc>> {
+export async function listReports({ refresh, source }: RpcInput<typeof reportsRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof reportsRpc>> {
   useHandlerContext(context);
-  if (!refresh && reportsCache && Date.now() - reportsCache.at < REPORTS_CACHE_MS) return { reports: reportsCache.reports };
-  const credentials = await requireCredentials();
+  const credentials = await requireCredentials(source);
+  const cacheKey = JSON.stringify([source ?? "current", credentials.baseUrl]);
+  const cached = reportsCache.get(cacheKey);
+  if (!refresh && cached && Date.now() - cached.at < REPORTS_CACHE_MS) return { reports: cached.reports };
   const viewer = await getViewer(credentials);
   const projects = await getProjects(credentials, viewer.entities);
   const results = await batched<(typeof projects)[number], { allViews: { edges: { node: RawView }[] } | null }>(
@@ -74,7 +76,7 @@ export async function listReports({ refresh }: RpcInput<typeof reportsRpc>, cont
   const reports = projects
     .flatMap(({ entity, project }, index) => (results[index]?.allViews?.edges ?? []).map(({ node }) => toSummary(app, entity, project, node)))
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-  reportsCache = { at: Date.now(), reports };
+  reportsCache.set(cacheKey, { at: Date.now(), reports });
   return { reports };
 }
 
@@ -388,9 +390,9 @@ async function panelBlock(credentials: Credentials, metadata: Record<string, unk
   return { kind: "panels", runSets: kept, panels: (Array.isArray(panels) ? panels : []).map(toPanel) };
 }
 
-export async function getReport({ id }: RpcInput<typeof reportRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof reportRpc>> {
+export async function getReport({ id, source }: RpcInput<typeof reportRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof reportRpc>> {
   useHandlerContext(context);
-  const credentials = await requireCredentials();
+  const credentials = await requireCredentials(source);
   const data = await graphql<{
     view: (RawView & { spec: string | null; project: { name: string; entityName: string } | null }) | null;
   }>(credentials, "query($id: ID!) { view(id: $id) { id displayName description updatedAt user { username } project { name entityName } spec } }", { id });
@@ -424,11 +426,11 @@ export async function getReport({ id }: RpcInput<typeof reportRpc>, context: Plu
 const seriesCache = new Map<string, { at: number; series: RpcOutput<typeof reportSeriesRpc>["series"] }>();
 
 /** Sampled points of `keys` for each run, in one request per ten runs; a custom x joins on the same logged rows. */
-export async function getReportSeries({ runKeys, keys, x }: RpcInput<typeof reportSeriesRpc>): Promise<RpcOutput<typeof reportSeriesRpc>> {
-  const cacheKey = JSON.stringify([runKeys, keys, x]);
+export async function getReportSeries({ runKeys, keys, x, source }: RpcInput<typeof reportSeriesRpc>): Promise<RpcOutput<typeof reportSeriesRpc>> {
+  const credentials = await requireCredentials(source);
+  const cacheKey = JSON.stringify([source ?? "current", credentials.baseUrl, runKeys, keys, x]);
   const cached = seriesCache.get(cacheKey);
   if (cached && Date.now() - cached.at < SERIES_CACHE_MS) return { series: cached.series };
-  const credentials = await requireCredentials();
   const runs = runKeys.map(parseRunKey).filter((key): key is NonNullable<typeof key> => key !== null);
   const specs = keys.map((key) => JSON.stringify({ keys: ["_step", "_runtime", "_timestamp", ...(x ? [x] : []), key], samples: SERIES_SAMPLES }));
   const results = await batched<(typeof runs)[number], { run: { sampledHistory: Record<string, unknown>[][] | null } | null }>(

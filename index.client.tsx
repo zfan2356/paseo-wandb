@@ -5,7 +5,7 @@ import { WandbSidebarItem } from "./client/sidebar";
 
 export default function contribute(client: PluginClientContext) {
   setClient(client);
-  client.addScreen({ id: SCREEN_ID, title: "W&B runs", Component: RunsScreen });
+  client.addScreen({ id: SCREEN_ID, title: (params) => params.source === "local" ? "W&B Local" : "W&B runs", Component: RunsScreen });
   client.addSidebarFooterItem({ id: "status", title: "W&B runs", Component: WandbSidebarItem });
   client.addWorkspacePanel({ id: PANEL_ID, title: "W&B", icon: "Activity", Component: RunsPanel });
   client.addScreen({ id: REPORTS_ID, title: "W&B reports", Component: ReportsScreen });
@@ -18,6 +18,16 @@ export default function contribute(client: PluginClientContext) {
     keywords: ["wandb", "weights", "biases", "training", "charts"],
     onSelect({ openPanel }) {
       openPanel(PANEL_ID);
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-local-runs",
+    title: "Open W&B Local",
+    icon: "Activity",
+    context: "global",
+    keywords: ["wandb", "weights", "biases", "training", "charts"],
+    onSelect({ openScreen }) {
+      openScreen({ screenId: SCREEN_ID, params: { source: "local" } });
     },
   });
   client.addCommandCenterItem({

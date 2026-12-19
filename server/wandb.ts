@@ -14,7 +14,8 @@ import {
   type runHistoryRpc,
   type wandbStatusRpc,
 } from "../shared/wandb";
-import { appUrl, batched, type Credentials, graphql, loadCredentials, WandbError } from "./api";
+import type { WandbInstance } from "../shared/instance";
+import { appUrl, batched, type Credentials, graphql, loadCredentials, loadLocalCredentials, WandbError } from "./api";
 import { isChartKey, numberOrNull, parseTime, RUN_FIELDS, type RawRun, toRun } from "./convert";
 import { representatives, statusFilters } from "./reporters";
 import { RunLinker } from "./links";
@@ -98,7 +99,8 @@ export async function getProjects(credentials: Credentials, entities: string[], 
 }
 
 /** The daemon's credentials, or the error every handler reports without them. */
-export async function requireCredentials(): Promise<Credentials> {
+export async function requireCredentials(source?: WandbInstance): Promise<Credentials> {
+  if (source === "local") return loadLocalCredentials();
   const credentials = await loadCredentials();
   if (!credentials) {
     throw new WandbError("No W&B API key. Run `wandb login` on the daemon machine or set WANDB_API_KEY for the daemon.");
@@ -366,17 +368,17 @@ function systemSeries(events: string[]): Series[] {
   return wanted.map((key) => toSeries(label(key), key, rows, false)).filter((series) => series.points.length > 0);
 }
 
-export async function getRunHistory({ entity, project, id, search, systemOnly }: RpcInput<typeof runHistoryRpc>): Promise<RpcOutput<typeof runHistoryRpc>> {
+export async function getRunHistory({ entity, project, id, search, systemOnly, source }: RpcInput<typeof runHistoryRpc>): Promise<RpcOutput<typeof runHistoryRpc>> {
   const key = runKey(entity, project, id);
   const needle = search?.trim().toLowerCase() ?? "";
-  const cacheKey = JSON.stringify([key, needle, !!systemOnly]);
+  const credentials = await requireCredentials(source);
+  const cacheKey = JSON.stringify([source ?? "current", credentials.baseUrl, key, needle, !!systemOnly]);
   const cached = historyCache.get(cacheKey);
   if (cached && Date.now() - cached.at < HISTORY_CACHE_MS) return cached.history;
   for (const [cachedKey, entry] of historyCache) {
     if (Date.now() - entry.at > 10 * 60_000) historyCache.delete(cachedKey);
   }
 
-  const credentials = await requireCredentials();
   const location = { e: entity, p: project, r: id };
   if (systemOnly) {
     const data = await graphql<{ project: { run: { events?: string[] } | null } | null }>(

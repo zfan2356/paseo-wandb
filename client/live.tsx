@@ -1,11 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView as NativeScrollView, Text, View } from "react-native";
 import { isActive, isLive, type LogLine, runLogsRpc, stopRunRpc, type WandbRun } from "../shared/wandb";
 import { Toggle } from "./controls";
+import { useInstanceRpc } from "./instance";
 import { duration, formatValue } from "./state";
 
 const CONFIRM_MS = 5000;
@@ -93,7 +93,7 @@ export function LiveLine({ theme, run }: { theme: PluginTheme; run: WandbRun }) 
 export function StopButton({ theme, run }: { theme: PluginTheme; run: WandbRun }) {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const stop = useRpc(stopRunRpc);
+  const stop = useInstanceRpc(stopRunRpc);
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -179,7 +179,7 @@ function LogRow({ theme, line }: { theme: PluginTheme; line: LogLine }) {
 
 /** The run's console output, following the end while it runs unless scrolled up. */
 export function LogsView({ theme, run }: { theme: PluginTheme; run: WandbRun }) {
-  const fetchLogs = useRpc(runLogsRpc);
+  const fetchLogs = useInstanceRpc(runLogsRpc);
   const logs = useQuery({
     queryKey: ["wandb-logs", run.key],
     queryFn: () => fetchLogs({ entity: run.entity, project: run.project, id: run.id }),

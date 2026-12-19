@@ -3,6 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { isActive, isLive, type RunState, runsByKeyRpc, type WandbRun, type WandbStatus, wandbStatusRpc } from "../shared/wandb";
+import { useInstanceRpc, useIsLocalInstance } from "./instance";
 
 export const STATUS_KEY = ["wandb-status"] as const;
 const POLL_MS = 30_000;
@@ -11,11 +12,12 @@ export const STALE_HEARTBEAT_MS = 5 * 60_000;
 /** Crashed and failed runs keep the sidebar dot red this long. */
 const FAILURE_ALERT_MS = 30 * 60_000;
 
-export function useWandbStatus() {
+export function useWandbStatus(enabled = true) {
   const fetchStatus = useRpc(wandbStatusRpc);
   return useQuery({
     queryKey: STATUS_KEY,
     queryFn: () => fetchStatus({}),
+    enabled,
     refetchInterval: POLL_MS,
     refetchIntervalInBackground: true,
     retry: 1,
@@ -34,7 +36,7 @@ export function useRefreshWandb() {
 
 /** Full rows, with config and summary, for runs picked by key; earlier rows stay up while refetching. */
 export function useRunsByKey(keys: string[], anyLive: boolean) {
-  const fetchRuns = useRpc(runsByKeyRpc);
+  const fetchRuns = useInstanceRpc(runsByKeyRpc);
   const sorted = [...new Set(keys)].sort();
   return useQuery({
     queryKey: ["wandb-runs-by-key", sorted],
@@ -52,7 +54,9 @@ export function useRunsByKey(keys: string[], anyLive: boolean) {
  * local scripts, so it alone knows which finished runs are still being added to.
  */
 export function useStatusLiveness(rows: WandbRun[]): WandbRun[] {
-  const { data } = useWandbStatus();
+  const local = useIsLocalInstance();
+  const { data } = useWandbStatus(!local);
+  if (local) return rows;
   const live = new Set((data?.runs ?? []).filter((run) => run.updating).map((run) => run.key));
   return rows.map((row) => (live.has(row.key) && !row.updating ? { ...row, updating: true } : row));
 }

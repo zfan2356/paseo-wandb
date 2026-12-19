@@ -10,6 +10,8 @@ Run `npm ci` and `npm run typecheck` to validate changes. For a local directory 
 
 ## Import external projects into a local W&B server
 
+Open **W&B Local** from the existing W&B sidebar popover or the Command Center to browse the instance in the native Runs and Reports screens. On the Paseo daemon host, `wandb-local-url` in the daemon home specifies the instance URL. Add the instance's API key in `wandb-local.key` in that directory, readable only by the daemon user. The screen checks connectivity and authentication and supports retrying after the key is configured. **Current runs** opens the existing W&B connection.
+
 Use [`tools/sources.example.toml`](tools/sources.example.toml) to map each external project to its own project on the local W&B server. Provide API keys through the named environment variables. The destination team must exist. Run the importer first in its default inspection mode. Add `--apply` to copy into the destination.
 
 ```bash

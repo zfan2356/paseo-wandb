@@ -123,13 +123,23 @@ export function WandbPopover({ theme, layout, openScreen, close }: PluginPopover
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Open W&B Local runs"
+          onPress={() => {
+            close();
+            openScreen({ screenId: SCREEN_ID, params: { source: "local" } });
+          }}
+        >
+          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>W&B Local</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
           accessibilityLabel="Open all W&B runs"
           onPress={() => {
             close();
             openScreen({ screenId: SCREEN_ID });
           }}
         >
-          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>Details</Text>
+          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>Current runs</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"

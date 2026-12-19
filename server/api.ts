@@ -53,6 +53,27 @@ export async function loadCredentials(): Promise<Credentials | null> {
   return apiKey ? { baseUrl, apiKey } : null;
 }
 
+/** The local instance is configured on the daemon host, independently of WANDB_API_KEY. */
+const paseoHome = () => process.env.PASEO_HOME || join(homedir(), ".paseo");
+
+export async function localBaseUrl(): Promise<string> {
+  const home = paseoHome();
+  const configured = (await readText(join(home, "wandb-local-url")))?.trim();
+  if (!configured) throw new WandbError("W&B Local has no server URL configured on this Paseo host.");
+  const url = URL.canParse(configured) ? new URL(configured) : null;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new WandbError("W&B Local has an invalid server URL.");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
+export async function loadLocalCredentials(): Promise<Credentials> {
+  const baseUrl = await localBaseUrl();
+  const apiKey = (await readText(join(paseoHome(), "wandb-local.key")))?.trim();
+  if (!apiKey) throw new WandbError("W&B Local needs a local account API key before it can list projects.");
+  return { baseUrl, apiKey };
+}
+
 /** Where people open runs: wandb.ai for the hosted API, the API host itself for W&B Server. */
 export function appUrl(baseUrl: string): string {
   return baseUrl === DEFAULT_BASE_URL ? "https://wandb.ai" : baseUrl;

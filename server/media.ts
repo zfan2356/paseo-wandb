@@ -65,11 +65,12 @@ function entryOf(step: number | null, value: unknown): MediaEntry | null {
 }
 
 /** Media keys of a run with every logged value, and its custom charts (wandb.plot.*) with their tables. */
-export async function getMediaIndex({ entity, project, id }: RpcInput<typeof mediaIndexRpc>): Promise<RpcOutput<typeof mediaIndexRpc>> {
+export async function getMediaIndex({ entity, project, id, source }: RpcInput<typeof mediaIndexRpc>): Promise<RpcOutput<typeof mediaIndexRpc>> {
   const key = runKey(entity, project, id);
-  const cached = indexCache.get(key);
+  const credentials = await requireCredentials(source);
+  const cacheKey = JSON.stringify([source ?? "current", credentials.baseUrl, key]);
+  const cached = indexCache.get(cacheKey);
   if (cached && Date.now() - cached.at < INDEX_CACHE_MS) return cached.index;
-  const credentials = await requireCredentials();
   const location = { e: entity, p: project, r: id };
   const data = await graphql<{ project: { run: { historyKeys: { keys?: Record<string, { typeCounts?: { type: string }[] }> } | null; summaryMetrics: string | null; config: string | null } | null } | null }>(
     credentials,
@@ -133,7 +134,7 @@ export async function getMediaIndex({ entity, project, id }: RpcInput<typeof med
     return { key: name, kind: MEDIA_TYPES[type], type, entries, chart: null };
   });
   const index = { items: items.filter((item) => item.entries.length > 0), omitted: keys.length - shown.length };
-  indexCache.set(key, { at: Date.now(), index });
+  indexCache.set(cacheKey, { at: Date.now(), index });
   for (const [cachedKey, entry] of indexCache) {
     if (Date.now() - entry.at > 5 * 60_000) indexCache.delete(cachedKey);
   }
@@ -154,9 +155,9 @@ function cellOf(value: unknown): TableCell {
 }
 
 /** Fetches one of the run's files through W&B's signed storage link, within size limits. */
-export async function getMediaFile({ entity, project, id, path }: RpcInput<typeof mediaFileRpc>): Promise<RpcOutput<typeof mediaFileRpc>> {
+export async function getMediaFile({ entity, project, id, path, source }: RpcInput<typeof mediaFileRpc>): Promise<RpcOutput<typeof mediaFileRpc>> {
   try {
-    const credentials = await requireCredentials();
+    const credentials = await requireCredentials(source);
     const data = await graphql<{ project: { run: { files: { edges: { node: { directUrl: string | null; sizeBytes: number | null; mimetype: string | null } }[] } | null } | null } | null }>(
       credentials,
       "query($e: String!, $p: String!, $r: String!, $n: [String!]) { project(name: $p, entityName: $e) { run(name: $r) { files(names: $n, first: 1) { edges { node { directUrl sizeBytes mimetype } } } } } }",

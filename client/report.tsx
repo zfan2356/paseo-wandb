@@ -1,5 +1,4 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { ExternalLink, Loading, Markdown } from "@getpaseo/plugin/client/ui";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
@@ -18,6 +17,7 @@ import {
 import { ChartCard, type ChartLine, ChartGrid, PLOT_HEIGHT, Polyline, padRange } from "./chart";
 import { CompareTable } from "./compare";
 import { Field, LineKey } from "./controls";
+import { useInstanceRpc } from "./instance";
 import { runLabels, seriesColor } from "./model";
 import { aggregate, extent, smooth, toLog, type XY } from "./series";
 import { duration, formatPair, formatValue, useNow, useRunsByKey } from "./state";
@@ -27,7 +27,7 @@ const MAX_CHART_RUNS = 12;
 const SERIES_POLL_MS = 15_000;
 
 export function useReports() {
-  const fetchReports = useRpc(reportsRpc);
+  const fetchReports = useInstanceRpc(reportsRpc);
   return useQuery({ queryKey: ["wandb-reports"], queryFn: () => fetchReports({}), staleTime: 60_000, retry: 1 });
 }
 
@@ -443,7 +443,7 @@ function PanelGrid({
   panels: ReportPanel[];
   reportUrl: string;
 }) {
-  const fetchSeries = useRpc(reportSeriesRpc);
+  const fetchSeries = useInstanceRpc(reportSeriesRpc);
   const allKeys = useMemo(() => runSets.flatMap((runSet) => runSet.runKeys), [runSets]);
   const rows = useRunsByKey(allKeys, false);
   const runs = useMemo(() => allKeys.flatMap((key) => rows.data?.runs.find((run) => run.key === key) ?? []), [allKeys, rows.data]);
@@ -600,7 +600,7 @@ export function ReportView({
   /** Opens the real report page in a workspace browser tab; Electron only. */
   openBrowser?: (url: string) => void;
 }) {
-  const fetchReport = useRpc(reportRpc);
+  const fetchReport = useInstanceRpc(reportRpc);
   const now = useNow(60_000);
   const report = useQuery({ queryKey: ["wandb-report", id], queryFn: () => fetchReport({ id }), staleTime: 60_000, retry: 1 });
   const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };

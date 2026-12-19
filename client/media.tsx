@@ -1,11 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { ExternalLink, Loading, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { isLive, type MediaEntry, type MediaItem, mediaFileRpc, mediaIndexRpc, type TableCell, type WandbRun } from "../shared/wandb";
 import { ChartCard, type ChartLine, PLOT_HEIGHT } from "./chart";
+import { useInstanceRpc } from "./instance";
 import { Chip, Field, Slider } from "./controls";
 import { seriesColor } from "./model";
 import { extent, metricMatcher } from "./series";
@@ -17,7 +17,7 @@ const TABLE_PAGE = 100;
 const CELL_WIDTH = 140;
 
 function useMediaIndex(run: WandbRun) {
-  const fetchIndex = useRpc(mediaIndexRpc);
+  const fetchIndex = useInstanceRpc(mediaIndexRpc);
   return useQuery({
     queryKey: ["wandb-media", run.key],
     queryFn: () => fetchIndex({ entity: run.entity, project: run.project, id: run.id }),
@@ -28,7 +28,7 @@ function useMediaIndex(run: WandbRun) {
 
 /** One of the run's files; files never change once logged, so they are fetched once. */
 function useMediaFile(run: WandbRun, path: string | null) {
-  const fetchFile = useRpc(mediaFileRpc);
+  const fetchFile = useInstanceRpc(mediaFileRpc);
   return useQuery({
     queryKey: ["wandb-media-file", run.key, path],
     queryFn: () => fetchFile({ entity: run.entity, project: run.project, id: run.id, path: path! }),

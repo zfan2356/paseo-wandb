@@ -17,11 +17,12 @@ function clean(line: string): string {
   return shown.length > MAX_LINE ? `${shown.slice(0, MAX_LINE)}…` : shown;
 }
 
-export async function getRunLogs({ entity, project, id }: RpcInput<typeof runLogsRpc>): Promise<RpcOutput<typeof runLogsRpc>> {
+export async function getRunLogs({ entity, project, id, source }: RpcInput<typeof runLogsRpc>): Promise<RpcOutput<typeof runLogsRpc>> {
+  const credentials = await requireCredentials(source);
   const key = runKey(entity, project, id);
-  const cached = logsCache.get(key);
+  const cacheKey = JSON.stringify([source ?? "current", credentials.baseUrl, key]);
+  const cached = logsCache.get(cacheKey);
   if (cached && Date.now() - cached.at < LOGS_CACHE_MS) return cached.logs;
-  const credentials = await requireCredentials();
   const data = await graphql<{
     project: {
       run: {
@@ -45,7 +46,7 @@ export async function getRunLogs({ entity, project, id }: RpcInput<typeof runLog
     })),
     total: run.logLineCount ?? 0,
   };
-  logsCache.set(key, { at: Date.now(), logs });
+  logsCache.set(cacheKey, { at: Date.now(), logs });
   for (const [cachedKey, entry] of logsCache) {
     if (Date.now() - entry.at > 5 * 60_000) logsCache.delete(cachedKey);
   }
@@ -56,9 +57,9 @@ export async function getRunLogs({ entity, project, id }: RpcInput<typeof runLog
  * Asks W&B to stop the run, as its Stop button does: the wandb library in the training process
  * sees the request on its next heartbeat and ends the run as killed.
  */
-export async function stopRun({ entity, project, id }: RpcInput<typeof stopRunRpc>): Promise<RpcOutput<typeof stopRunRpc>> {
+export async function stopRun({ entity, project, id, source }: RpcInput<typeof stopRunRpc>): Promise<RpcOutput<typeof stopRunRpc>> {
   try {
-    const credentials = await requireCredentials();
+    const credentials = await requireCredentials(source);
     const data = await graphql<{ project: { run: { id: string; state: string | null } | null } | null }>(
       credentials,
       "query($e: String!, $p: String!, $r: String!) { project(name: $p, entityName: $e) { run(name: $r) { id state } } }",
@@ -73,7 +74,7 @@ export async function stopRun({ entity, project, id }: RpcInput<typeof stopRunRp
       { id: run.id },
     );
     if (!result.stopRun?.success) return { error: "W&B did not accept the stop request." };
-    forgetStatus();
+    if (source !== "local") forgetStatus();
     return { error: null };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };

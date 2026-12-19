@@ -1,13 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { type PluginScreenProps, type PluginWorkspacePanelProps, useTabState } from "@getpaseo/plugin/client";
+import { type PluginScreenProps, type PluginWorkspacePanelProps, useRpc, useTabState } from "@getpaseo/plugin/client";
 import { Loading, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
 import { isLive, parseRunKey, type WandbRun } from "../shared/wandb";
+import { localConnectionRpc } from "../shared/instance";
 import { type BrowserState, DEFAULT_BROWSER, RunsBrowser } from "./browser";
 import { Chip, Segmented } from "./controls";
 import { Explorer } from "./explorer";
+import { LocalInstance, useIsLocalInstance } from "./instance";
 import {
   type ChartPrefs,
   DEFAULT_PREFS,
@@ -23,7 +26,7 @@ import {
   toggleSelection,
   useRemembered,
 } from "./model";
-import { onRequest, takeRequest } from "./navigation";
+import { onRequest, openInstanceScreen, REPORTS_ID, SCREEN_ID, takeRequest } from "./navigation";
 import { ReportsList, ReportView } from "./report";
 import { OriginText, useStyles } from "./runs";
 import { stateColor, stateText, useNow, useRunsByKey, useStatusLiveness, useWandbStatus } from "./state";
@@ -37,10 +40,12 @@ function rowsFor(keys: string[], fetched: WandbRun[] | undefined, seen: Map<stri
 }
 
 /** Every run in W&B: the runs browser beside the charts and compare table for the picked runs. */
-export function RunsScreen({ theme, layout, params }: PluginScreenProps) {
-  const [browser, setBrowser] = useRemembered<BrowserState>("screen.browser", DEFAULT_BROWSER);
-  const [selection, setSelection] = useRemembered<Selection>("screen.selection", []);
-  const [prefs, setPrefs] = useRemembered<ChartPrefs>("screen.prefs", DEFAULT_PREFS);
+function RunsScreenBody({ theme, layout, params, host }: PluginScreenProps) {
+  const local = useIsLocalInstance();
+  const scope = `${host.id}.${local ? "local" : "current"}`;
+  const [browser, setBrowser] = useRemembered<BrowserState>(`${scope}.screen.browser`, DEFAULT_BROWSER);
+  const [selection, setSelection] = useRemembered<Selection>(`${scope}.screen.selection`, []);
+  const [prefs, setPrefs] = useRemembered<ChartPrefs>(`${scope}.screen.prefs`, DEFAULT_PREFS);
   const [pane, setPane] = useState<"runs" | "compare">(params.run ? "compare" : "runs");
   const seen = useRef(new Map<string, WandbRun>()).current;
   const keys = selection.map((entry) => entry.key);
@@ -119,6 +124,40 @@ export function RunsScreen({ theme, layout, params }: PluginScreenProps) {
       </ScrollView>
     </View>
   );
+}
+
+function LocalScreen({ theme, children, reports = false }: { theme: PluginTheme; children: ReactNode; reports?: boolean }) {
+  const fetchConnection = useRpc(localConnectionRpc);
+  const connection = useQuery({
+    queryKey: ["wandb-local-connection"],
+    queryFn: () => fetchConnection({}),
+    refetchOnMount: "always",
+    retry: false,
+  });
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <View style={{ paddingHorizontal: 16, paddingVertical: 8, flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>W&B Local</Text>
+        {connection.data?.authenticated ? (
+          <Chip theme={theme} label={reports ? "Local runs" : "Local reports"} onPress={() => openInstanceScreen(reports ? SCREEN_ID : REPORTS_ID, true)} />
+        ) : null}
+        <Chip theme={theme} label="Current W&B" onPress={() => openInstanceScreen(SCREEN_ID, false)} />
+      </View>
+      {connection.isPending ? <Loading /> : connection.data?.authenticated ? <LocalInstance>{children}</LocalInstance> : (
+        <View style={{ padding: 16, gap: 8, alignItems: "flex-start" }}>
+          {connection.data?.url ? <Text style={{ color: theme.colors.foregroundMuted }}>{connection.data.url}</Text> : null}
+          <Text style={{ color: theme.colors.statusWarning }}>{connection.data?.error ?? connection.error?.message}</Text>
+          <Chip theme={theme} label="Retry connection" onPress={() => void connection.refetch()} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function RunsScreen(props: PluginScreenProps) {
+  return props.params.source === "local"
+    ? <LocalScreen {...props}><RunsScreenBody key={`${props.host.id}:local`} {...props} /></LocalScreen>
+    : <RunsScreenBody key={`${props.host.id}:current`} {...props} />;
 }
 
 const MAX_CHIPS = 12;
@@ -345,10 +384,17 @@ export function ReportsPanel({ theme, layout, workspaceId, tab, navigation }: Pl
   );
 }
 
-export function ReportsScreen({ theme, layout, params }: PluginScreenProps) {
-  const [reportId, setReportId] = useRemembered<string | null>("screen.report", params.report ?? null);
+function ReportsScreenBody({ theme, layout, params, host }: PluginScreenProps) {
+  const local = useIsLocalInstance();
+  const [reportId, setReportId] = useRemembered<string | null>(`${host.id}.${local ? "local" : "current"}.screen.report`, params.report ?? null);
   useEffect(() => {
     if (params.report) setReportId(params.report);
   }, [params.report]);
   return <ReportsLayout theme={theme} compact={layout.compact} reportId={reportId} onOpen={setReportId} />;
+}
+
+export function ReportsScreen(props: PluginScreenProps) {
+  return props.params.source === "local"
+    ? <LocalScreen {...props} reports><ReportsScreenBody key={`${props.host.id}:local`} {...props} /></LocalScreen>
+    : <ReportsScreenBody key={`${props.host.id}:current`} {...props} />;
 }

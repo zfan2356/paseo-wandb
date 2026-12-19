@@ -11,6 +11,10 @@ export function setClient(next: PluginClientContext | null) {
   client = next;
 }
 
+export function openInstanceScreen(screenId: string, local: boolean) {
+  client?.openScreen({ screenId, params: local ? { source: "local" } : undefined });
+}
+
 // Workspace panels take no params, so the runs to show travel through this module.
 const requests = new Map<string, string[]>();
 const listeners = new Set<(workspaceId: string) => void>();

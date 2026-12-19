@@ -1,5 +1,4 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { useQueries } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -7,6 +6,7 @@ import { isActive, isLive, type RunHistory, runHistoryRpc, type Series, type Wan
 import { ChartCard, type ChartLine, ChartGrid } from "./chart";
 import { CompareTable } from "./compare";
 import { Chip, Field, LineKey, Segmented, Slider, Toggle } from "./controls";
+import { useInstanceRpc } from "./instance";
 import { type ChartPrefs, type Dash, runLabels, type Selection, seriesColor, seriesDash } from "./model";
 import { HealthBadges, LiveLine, LogsView, StopButton } from "./live";
 import { MediaPane } from "./media";
@@ -45,7 +45,7 @@ function differingConfigKeys(runs: WandbRun[]): string[] {
 }
 
 function useHistories(runs: WandbRun[], search: string, systemOnly: boolean) {
-  const fetchHistory = useRpc(runHistoryRpc);
+  const fetchHistory = useInstanceRpc(runHistoryRpc);
   const results = useQueries({
     queries: runs.map((run) => ({
       queryKey: ["wandb-history", run.key, search, systemOnly],

@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { instanceField } from "./instance";
 
 /**
  * W&B run states. `running` keeps heartbeating; W&B marks a run `crashed` once its heartbeat
@@ -146,6 +147,7 @@ export type Scalar = z.infer<typeof scalarSchema>;
 export const runHistoryRpc = defineRpc({
   name: "wandb.history",
   input: z.object({
+    ...instanceField,
     entity: z.string(),
     project: z.string(),
     id: z.string(),
@@ -166,7 +168,7 @@ export type WandbProject = z.infer<typeof projectSchema>;
 
 export const projectsRpc = defineRpc({
   name: "wandb.projects",
-  input: z.object({ search: z.string().trim().max(200).optional() }),
+  input: z.object({ ...instanceField, search: z.string().trim().max(200).optional() }),
   output: z.object({ projects: z.array(projectSchema) }),
 });
 
@@ -189,6 +191,7 @@ export type StateFilter = z.infer<typeof stateFilterSchema>;
 export const runsQueryRpc = defineRpc({
   name: "wandb.runs",
   input: z.object({
+    ...instanceField,
     entity: z.string(),
     project: z.string(),
     search: z.string(),
@@ -209,7 +212,7 @@ export const runsQueryRpc = defineRpc({
 
 export const runsByKeyRpc = defineRpc({
   name: "wandb.runs-by-key",
-  input: z.object({ keys: z.array(z.string()).max(50) }),
+  input: z.object({ ...instanceField, keys: z.array(z.string()).max(50) }),
   output: z.object({ runs: z.array(wandbRunSchema) }),
 });
 
@@ -224,13 +227,13 @@ export type LogLine = z.infer<typeof logLineSchema>;
 
 export const runLogsRpc = defineRpc({
   name: "wandb.logs",
-  input: z.object({ entity: z.string(), project: z.string(), id: z.string() }),
+  input: z.object({ ...instanceField, entity: z.string(), project: z.string(), id: z.string() }),
   output: z.object({ lines: z.array(logLineSchema), total: z.number() }),
 });
 
 export const stopRunRpc = defineRpc({
   name: "wandb.stop",
-  input: z.object({ entity: z.string(), project: z.string(), id: z.string() }),
+  input: z.object({ ...instanceField, entity: z.string(), project: z.string(), id: z.string() }),
   output: z.object({ error: z.string().nullable() }),
 });
 
@@ -250,7 +253,7 @@ export type ReportSummary = z.infer<typeof reportSummarySchema>;
 
 export const reportsRpc = defineRpc({
   name: "wandb.reports",
-  input: z.object({ refresh: z.boolean().optional() }),
+  input: z.object({ ...instanceField, refresh: z.boolean().optional() }),
   output: z.object({ reports: z.array(reportSummarySchema) }),
 });
 
@@ -314,13 +317,13 @@ export type ReportSeries = z.infer<typeof reportSeriesSchema>;
 /** Just the metrics a report's charts draw, for many runs at once, joined to a custom x metric when one is set. */
 export const reportSeriesRpc = defineRpc({
   name: "wandb.report-series",
-  input: z.object({ runKeys: z.array(z.string()).max(50), keys: z.array(z.string()).max(30), x: z.string().nullable() }),
+  input: z.object({ ...instanceField, runKeys: z.array(z.string()).max(50), keys: z.array(z.string()).max(30), x: z.string().nullable() }),
   output: z.object({ series: z.array(reportSeriesSchema) }),
 });
 
 export const reportRpc = defineRpc({
   name: "wandb.report",
-  input: z.object({ id: z.string() }),
+  input: z.object({ ...instanceField, id: z.string() }),
   output: z.object({ report: reportSummarySchema, blocks: z.array(reportBlockSchema) }),
 });
 
@@ -356,7 +359,7 @@ export type MediaItem = z.infer<typeof mediaItemSchema>;
 
 export const mediaIndexRpc = defineRpc({
   name: "wandb.media-index",
-  input: z.object({ entity: z.string(), project: z.string(), id: z.string() }),
+  input: z.object({ ...instanceField, entity: z.string(), project: z.string(), id: z.string() }),
   output: z.object({ items: z.array(mediaItemSchema), omitted: z.number() }),
 });
 
@@ -366,7 +369,7 @@ export type TableCell = z.infer<typeof tableCellSchema>;
 
 export const mediaFileRpc = defineRpc({
   name: "wandb.media-file",
-  input: z.object({ entity: z.string(), project: z.string(), id: z.string(), path: z.string() }),
+  input: z.object({ ...instanceField, entity: z.string(), project: z.string(), id: z.string(), path: z.string() }),
   output: z.discriminatedUnion("kind", [
     /** A data URI, so storage links and credentials stay on the daemon. */
     z.object({ kind: z.literal("image"), uri: z.string() }),

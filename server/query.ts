@@ -18,9 +18,9 @@ import { getProjects, getViewer, requireCredentials, savedLinks, useHandlerConte
 
 const PAGE_SIZE = 50;
 
-export async function listProjects({ search }: RpcInput<typeof projectsRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof projectsRpc>> {
+export async function listProjects({ search, source }: RpcInput<typeof projectsRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof projectsRpc>> {
   useHandlerContext(context);
-  const credentials = await requireCredentials();
+  const credentials = await requireCredentials(source);
   const viewer = await getViewer(credentials);
   return { projects: await getProjects(credentials, viewer.entities, search) };
 }
@@ -122,7 +122,7 @@ function sortOrder({ key, desc }: RunSort): string {
 
 export async function queryRuns(input: RpcInput<typeof runsQueryRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof runsQueryRpc>> {
   useHandlerContext(context);
-  const credentials = await requireCredentials();
+  const credentials = await requireCredentials(input.source);
   const filters = buildFilters(input);
   const data = await graphql<{
     project: {
@@ -143,7 +143,7 @@ export async function queryRuns(input: RpcInput<typeof runsQueryRpc>, context: P
   if (!data.project) throw new WandbError(`W&B has no project ${input.entity}/${input.project}.`);
   const app = appUrl(credentials.baseUrl);
   const runs = (page?.edges ?? []).map(({ node }) => toRun(input.entity, input.project, node, app, true));
-  await savedLinks(runs);
+  if (input.source !== "local") await savedLinks(runs);
   return {
     runs,
     total: page?.totalCount ?? null,
@@ -152,9 +152,9 @@ export async function queryRuns(input: RpcInput<typeof runsQueryRpc>, context: P
 }
 
 /** Full rows for runs picked for comparison, which may span projects. */
-export async function runsByKey({ keys }: RpcInput<typeof runsByKeyRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof runsByKeyRpc>> {
+export async function runsByKey({ keys, source }: RpcInput<typeof runsByKeyRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof runsByKeyRpc>> {
   useHandlerContext(context);
-  const credentials = await requireCredentials();
+  const credentials = await requireCredentials(source);
   const wanted = [...new Set(keys)].map(parseRunKey).filter((key): key is NonNullable<typeof key> => key !== null);
   const results = await batched<(typeof wanted)[number], { run: RawRun | null }>(
     credentials,
@@ -170,6 +170,6 @@ export async function runsByKey({ keys }: RpcInput<typeof runsByKeyRpc>, context
     const raw = results[index]?.run;
     if (raw) runs.push(toRun(key.entity, key.project, raw, app, true));
   });
-  await savedLinks(runs);
+  if (source !== "local") await savedLinks(runs);
   return { runs };
 }
