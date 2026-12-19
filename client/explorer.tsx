@@ -10,10 +10,10 @@ import { Chip, Field, LineKey, Segmented, Slider, Toggle } from "./controls";
 import { type ChartPrefs, type Dash, runLabels, type Selection, seriesColor, seriesDash } from "./model";
 import { HealthBadges, LiveLine, LogsView, StopButton } from "./live";
 import { MediaPane } from "./media";
-import { aggregate, extent, metricMatcher, smooth, toLog, toXY, type XY } from "./series";
+import { aggregate, extent, smooth, toLog, toXY, type XY } from "./series";
 import { formatValue, stateColor, stateText, useNow } from "./state";
 
-const CHARTS_PER_SECTION = 6;
+const CHARTS_PER_PAGE = 6;
 const LIVE_ROWS = 4;
 const POLL_MS = 15_000;
 const STEP_WINDOWS = [100, 1_000, 10_000, 100_000];
@@ -44,19 +44,19 @@ function differingConfigKeys(runs: WandbRun[]): string[] {
     .slice(0, 8);
 }
 
-function useHistories(runs: WandbRun[]) {
+function useHistories(runs: WandbRun[], search: string, systemOnly: boolean) {
   const fetchHistory = useRpc(runHistoryRpc);
   const results = useQueries({
     queries: runs.map((run) => ({
-      queryKey: ["wandb-history", run.key],
-      queryFn: () => fetchHistory({ entity: run.entity, project: run.project, id: run.id }),
+      queryKey: ["wandb-history", run.key, search, systemOnly],
+      queryFn: () => fetchHistory({ entity: run.entity, project: run.project, id: run.id, search, systemOnly }),
       refetchInterval: isLive(run) ? POLL_MS : (false as const),
       staleTime: isLive(run) ? 0 : Infinity,
-      retry: 1,
+      retry: false,
     })),
   });
   // Rebuilt only when a history changes, so charts do not recompute on unrelated renders.
-  const stamp = results.map((result, index) => `${runs[index].key}@${result.dataUpdatedAt}`).join("|");
+  const stamp = JSON.stringify([search, systemOnly, results.map((result, index) => [runs[index].key, result.dataUpdatedAt])]);
   const histories = useMemo(() => {
     const map = new Map<string, RunHistory>();
     results.forEach((result, index) => {
@@ -67,7 +67,11 @@ function useHistories(runs: WandbRun[]) {
   return {
     histories,
     pending: results.filter((result) => result.isPending).length,
-    errors: results.flatMap((result, index) => (result.error ? [`${runs[index].name}: ${result.error.message}`] : [])),
+    errors: results.flatMap((result, index) => result.error ? [{
+      key: runs[index].key,
+      message: `${runs[index].name} (${runs[index].id}): ${result.error.message}`,
+      retry: () => void result.refetch(),
+    }] : []),
   };
 }
 
@@ -131,7 +135,7 @@ function MetricChart(props: {
     [metric, system, entities, histories, prefs, windowStart, highlight],
   );
   // More lines get fewer segments each, so many-run charts stay quick to draw.
-  const divisor = entities.length <= 2 ? 4 : entities.length <= 4 ? 6 : entities.length <= 8 ? 8 : 12;
+  const segmentsPerLine = Math.max(12, Math.floor(120 / entities.length));
   return (
     <ChartCard
       theme={theme}
@@ -141,7 +145,7 @@ function MetricChart(props: {
       xAxis={system && prefs.xAxis === "step" ? "runtime" : prefs.xAxis}
       logY={prefs.logY}
       ignoreOutliers={prefs.ignoreOutliers}
-      segmentsPerLine={Math.ceil(width / divisor)}
+      segmentsPerLine={segmentsPerLine}
     />
   );
 }
@@ -159,8 +163,6 @@ function Section(props: {
   compact: boolean;
 }) {
   const { theme, title, metrics, compact } = props;
-  const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? metrics : metrics.slice(0, CHARTS_PER_SECTION);
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -168,15 +170,8 @@ function Section(props: {
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{metrics.length}</Text>
       </View>
       <ChartGrid compact={compact}>
-        {(width) => shown.map((metric) => <MetricChart key={metric} {...props} metric={metric} width={width} />)}
+        {(width) => metrics.map((metric) => <MetricChart key={metric} {...props} metric={metric} width={width} />)}
       </ChartGrid>
-      {metrics.length > CHARTS_PER_SECTION ? (
-        <Pressable accessibilityRole="button" onPress={() => setExpanded(!expanded)}>
-          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>
-            {expanded ? "Show fewer" : `Show all ${metrics.length}`}
-          </Text>
-        </Pressable>
-      ) : null}
     </View>
   );
 }
@@ -189,9 +184,7 @@ function sections(keys: string[]): { title: string; keys: string[] }[] {
     const title = slash > 0 ? key.slice(0, slash) : "";
     groups.set(title, [...(groups.get(title) ?? []), key]);
   }
-  return [...groups.entries()]
-    .sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))
-    .map(([title, sectionKeys]) => ({ title: title || "Charts", keys: sectionKeys }));
+  return [...groups.entries()].map(([title, sectionKeys]) => ({ title: title || "Charts", keys: sectionKeys }));
 }
 
 const windowLabel = (size: number, axis: ChartPrefs["xAxis"]) =>
@@ -214,59 +207,85 @@ function Charts({
   onPrefs: (prefs: ChartPrefs) => void;
   highlight: string | null;
 }) {
-  const { histories, pending, errors } = useHistories(runs);
+  const [source, setSource] = useState<"training" | "system">("training");
+  const [page, setPage] = useState(0);
+  const system = source === "system";
+  const search = prefs.search.trim().slice(0, 200).toLowerCase();
+  const { histories, pending, errors } = useHistories(runs, search, system);
+  const metricKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const history of histories.values()) {
+      for (const series of system ? history.system : history.metrics) keys.add(series.key);
+    }
+    return [...keys];
+  }, [histories, system]);
+  const lastPage = Math.max(0, Math.ceil(metricKeys.length / CHARTS_PER_PAGE) - 1);
+  const visiblePage = Math.min(page, lastPage);
+  const shownKeys = metricKeys.slice(visiblePage * CHARTS_PER_PAGE, (visiblePage + 1) * CHARTS_PER_PAGE);
   // The window ends at the newest point of any run, so every chart shows the same stretch and follows new data.
   const span = useMemo(() => {
     const xs: number[] = [];
     for (const history of histories.values()) {
-      for (const series of history.metrics) {
-        const points = toXY(series.points, prefs.xAxis);
-        if (points.length) xs.push(points[0].x, points[points.length - 1].x);
+      for (const series of system ? history.system : history.metrics) {
+        const axis = system && prefs.xAxis === "step" ? "runtime" : prefs.xAxis;
+        for (const [step, runtime, wall] of series.points) {
+          const x = axis === "step" ? step ?? runtime : axis === "runtime" ? runtime : wall;
+          if (x !== null) xs.push(x);
+        }
       }
     }
     return extent(xs);
-  }, [histories, prefs.xAxis]);
-  const windows = (prefs.xAxis === "step" ? STEP_WINDOWS : TIME_WINDOWS).filter((size) => span && size < span.max - span.min);
+  }, [histories, prefs.xAxis, system]);
+  const windowAxis = system && prefs.xAxis === "step" ? "runtime" : prefs.xAxis;
+  const windows = (windowAxis === "step" ? STEP_WINDOWS : TIME_WINDOWS).filter((size) => span && size < span.max - span.min);
   const windowStart = prefs.window !== null && span ? span.max - prefs.window : null;
-  const matches = metricMatcher(prefs.search);
-  const metricKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const history of histories.values()) for (const series of history.metrics) keys.add(series.key);
-    return [...keys].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  }, [histories]);
-  const systemKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const history of histories.values()) for (const series of history.system) keys.add(series.key);
-    return [...keys].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  }, [histories]);
   const omitted = Math.max(0, ...[...histories.values()].map((history) => history.omittedKeys));
-  const shownMetrics = metricKeys.filter(matches);
-  const shownSystem = systemKeys.filter(matches);
   const common = { theme, entities, histories, prefs, windowStart, highlight, compact };
   const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };
   return (
     <View style={{ gap: 18 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <Segmented
+          theme={theme}
+          label="Metric source"
+          value={source}
+          options={[{ value: "training", label: "Training" }, { value: "system", label: "System" }]}
+          onChange={(next) => {
+            setSource(next);
+            setPage(0);
+            onPrefs({ ...prefs, window: null, search: "" });
+          }}
+        />
         <Text style={muted}>Show</Text>
         <Chip theme={theme} label="All" selected={prefs.window === null} onPress={() => onPrefs({ ...prefs, window: null })} />
         {windows.map((size) => (
-          <Chip key={size} theme={theme} label={windowLabel(size, prefs.xAxis)} selected={prefs.window === size} onPress={() => onPrefs({ ...prefs, window: size })} />
+          <Chip key={size} theme={theme} label={windowLabel(size, windowAxis)} selected={prefs.window === size} onPress={() => onPrefs({ ...prefs, window: size })} />
         ))}
         <Toggle theme={theme} label="Ignore outliers" value={prefs.ignoreOutliers} onChange={(ignoreOutliers) => onPrefs({ ...prefs, ignoreOutliers })} />
       </View>
       {pending > 0 ? <Text style={muted}>Loading charts for {pending} {pending === 1 ? "run" : "runs"}…</Text> : null}
       {errors.map((error) => (
-        <Text key={error} style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-          Could not load {error}
-        </Text>
+        <View key={error.key} style={{ gap: 4 }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>Could not load {error.message}</Text>
+          <Pressable accessibilityRole="button" onPress={error.retry}>
+            <Text style={{ color: theme.colors.accent, fontSize: 12 }}>Retry</Text>
+          </Pressable>
+        </View>
       ))}
-      {pending === 0 && metricKeys.length === 0 && systemKeys.length === 0 ? <Text style={muted}>No metrics logged yet.</Text> : null}
-      {metricKeys.length > 0 && shownMetrics.length === 0 && shownSystem.length === 0 ? <Text style={muted}>No metrics match “{prefs.search}”.</Text> : null}
-      {sections(shownMetrics).map((section) => (
-        <Section key={section.title} {...common} title={section.title} metrics={section.keys} system={false} />
+      {pending === 0 && errors.length === 0 && metricKeys.length === 0 ? (
+        <Text style={muted}>{search ? `No metrics match “${search}”.` : "No metrics logged yet."}</Text>
+      ) : null}
+      {(system ? [{ title: "System", keys: shownKeys }] : sections(shownKeys)).filter(({ keys }) => keys.length > 0).map((section) => (
+        <Section key={section.title} {...common} title={section.title} metrics={section.keys} system={system} />
       ))}
-      {omitted > 0 ? <Text style={muted}>Up to {omitted} more metrics per run are not charted here; open the run in W&B for all of them.</Text> : null}
-      {shownSystem.length > 0 ? <Section {...common} title="System" metrics={shownSystem} system /> : null}
+      {lastPage > 0 ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {visiblePage > 0 ? <Chip theme={theme} label="Previous charts" onPress={() => setPage(visiblePage - 1)} /> : null}
+          <Text style={muted}>{visiblePage + 1} / {lastPage + 1}</Text>
+          {visiblePage < lastPage ? <Chip theme={theme} label="Next charts" onPress={() => setPage(visiblePage + 1)} /> : null}
+        </View>
+      ) : null}
+      {omitted > 0 ? <Text style={muted}>Search by metric name to load more charts.</Text> : null}
     </View>
   );
 }
@@ -439,7 +458,7 @@ export function Explorer({
         />
         {prefs.view === "charts" ? (
           <>
-            <Field theme={theme} label="Filter metrics" placeholder="Filter metrics (regex)" value={prefs.search} onChange={(search) => set({ search })} width={compact ? undefined : 200} />
+            <Field theme={theme} label="Search metrics by name" placeholder="Search metrics by name" value={prefs.search} onChange={(search) => set({ search })} delayMs={350} width={compact ? undefined : 200} />
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={muted}>Smoothing</Text>
               <Slider theme={theme} label="Smoothing" value={prefs.smoothing} min={0} max={0.99} step={0.01} onChange={(smoothing) => set({ smoothing })} />

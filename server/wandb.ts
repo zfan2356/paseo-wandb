@@ -29,8 +29,15 @@ const PROJECTS_CACHE_MS = 60_000;
 const RECENT_MS = 6 * 3600_000;
 const MAX_SPARKLINES = 60;
 const SPARK_SAMPLES = 40;
-const HISTORY_SAMPLES = 300;
-const MAX_CHART_KEYS = 48;
+const HISTORY_SAMPLES = 120;
+const MAX_CHART_KEYS = 6;
+const HISTORY_KEYS_TIMEOUT_MS = 4_000;
+const HISTORY_DATA_TIMEOUT_MS = 9_000;
+const PREFERRED_METRICS = [
+  "train/loss", "loss", "lm loss", "train/lm_loss", "val/loss", "validation/loss", "eval/loss",
+  "train/learning_rate", "learning_rate", "train/lr", "lr", "train/grad_norm",
+  "train/timer/batch_elapse", "bits_per_byte",
+];
 
 interface Viewer {
   username: string;
@@ -359,44 +366,71 @@ function systemSeries(events: string[]): Series[] {
   return wanted.map((key) => toSeries(label(key), key, rows, false)).filter((series) => series.points.length > 0);
 }
 
-export async function getRunHistory({ entity, project, id }: RpcInput<typeof runHistoryRpc>): Promise<RpcOutput<typeof runHistoryRpc>> {
+export async function getRunHistory({ entity, project, id, search, systemOnly }: RpcInput<typeof runHistoryRpc>): Promise<RpcOutput<typeof runHistoryRpc>> {
   const key = runKey(entity, project, id);
-  const cached = historyCache.get(key);
+  const needle = search?.trim().toLowerCase() ?? "";
+  const cacheKey = JSON.stringify([key, needle, !!systemOnly]);
+  const cached = historyCache.get(cacheKey);
   if (cached && Date.now() - cached.at < HISTORY_CACHE_MS) return cached.history;
+  for (const [cachedKey, entry] of historyCache) {
+    if (Date.now() - entry.at > 10 * 60_000) historyCache.delete(cachedKey);
+  }
 
   const credentials = await requireCredentials();
   const location = { e: entity, p: project, r: id };
+  if (systemOnly) {
+    const data = await graphql<{ project: { run: { events?: string[] } | null } | null }>(
+      credentials,
+      `query($e: String!, $p: String!, $r: String!) { project(name: $p, entityName: $e) { run(name: $r) { events(samples: ${HISTORY_SAMPLES}) } } }`,
+      location,
+      HISTORY_DATA_TIMEOUT_MS,
+    );
+    if (!data.project?.run) throw new Error(`W&B has no run ${key}.`);
+    const history = {
+      fetchedAt: new Date().toISOString(),
+      metrics: [],
+      system: systemSeries(data.project.run.events ?? []).filter(({ key }) => key.toLowerCase().includes(needle)),
+      omittedKeys: 0,
+    };
+    historyCache.set(cacheKey, { at: Date.now(), history });
+    return history;
+  }
   const keysData = await graphql<{ project: { run: { historyKeys: { keys?: Record<string, { typeCounts?: { type: string }[] }> } | null } | null } | null }>(
     credentials,
     "query($e: String!, $p: String!, $r: String!) { project(name: $p, entityName: $e) { run(name: $r) { historyKeys } } }",
     location,
+    HISTORY_KEYS_TIMEOUT_MS,
   );
   const run = keysData.project?.run;
   if (!run) throw new Error(`W&B has no run ${key}.`);
   const numericKeys = Object.entries(run.historyKeys?.keys ?? {})
     .filter(([name, info]) => isChartKey(name) && info.typeCounts?.some((count) => count.type === "number"))
-    .map(([name]) => name)
+    .map(([name]) => name);
+  const matchingKeys = numericKeys.filter((name) => name.toLowerCase().includes(needle));
+  const priority = new Set(needle ? [needle, ...PREFERRED_METRICS] : PREFERRED_METRICS);
+  const preferred = [...priority].flatMap((metric) => matchingKeys.filter((name) => name.toLowerCase() === metric));
+  const remaining = matchingKeys.filter((name) => !preferred.includes(name))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  const chartKeys = numericKeys.slice(0, MAX_CHART_KEYS);
+  const chartKeys = [...preferred, ...remaining].slice(0, MAX_CHART_KEYS);
 
   // Runtime and wall time ride along so the client can switch the x axis without refetching.
   const specs = chartKeys.map((name) => JSON.stringify({ keys: ["_step", "_runtime", "_timestamp", name], samples: HISTORY_SAMPLES }));
-  const data = await graphql<{ project: { run: { sampledHistory?: HistoryRow[][]; events: string[] } | null } | null }>(
+  const data = specs.length ? await graphql<{
+    project: { run: { sampledHistory?: HistoryRow[][] } | null } | null;
+  }>(
     credentials,
-    `query($e: String!, $p: String!, $r: String!${specs.length ? ", $s: [JSONString!]!" : ""}) { project(name: $p, entityName: $e) { run(name: $r) { ${specs.length ? "sampledHistory(specs: $s)" : ""} events(samples: ${HISTORY_SAMPLES}) } } }`,
-    specs.length ? { ...location, s: specs } : location,
-  );
-  const sampled = data.project?.run?.sampledHistory ?? [];
+    "query($e: String!, $p: String!, $r: String!, $s: [JSONString!]!) { project(name: $p, entityName: $e) { run(name: $r) { sampledHistory(specs: $s) } } }",
+    { ...location, s: specs },
+    HISTORY_DATA_TIMEOUT_MS,
+  ) : null;
+  if (data && !data.project?.run) throw new Error(`W&B has no run ${key}.`);
+  const sampled = data?.project?.run?.sampledHistory ?? [];
   const history: RunHistory = {
     fetchedAt: new Date().toISOString(),
     metrics: chartKeys.map((name, index) => toSeries(name, name, sampled[index] ?? [], true)),
-    system: systemSeries(data.project?.run?.events ?? []),
-    omittedKeys: numericKeys.length - chartKeys.length,
+    system: [],
+    omittedKeys: matchingKeys.length - chartKeys.length,
   };
-  historyCache.set(key, { at: Date.now(), history });
-  // Drop stale entries so the cache does not grow with every run ever opened.
-  for (const [cachedKey, entry] of historyCache) {
-    if (Date.now() - entry.at > 10 * 60_000) historyCache.delete(cachedKey);
-  }
+  historyCache.set(cacheKey, { at: Date.now(), history });
   return history;
 }

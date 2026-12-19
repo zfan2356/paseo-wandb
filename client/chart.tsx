@@ -63,24 +63,35 @@ export const Polyline = memo(function Polyline({
     }
     // Dashes follow the line's length across joints, so the pattern stays even on bends.
     const [on, off] = dash === "dashed" ? [6, 4] : [lineWidth, 3];
+    const period = on + off;
     const pieces: ReturnType<typeof piece>[] = [];
     let phase = 0;
     for (let index = 1; index < pixels.length; index++) {
       const [x1, y1] = pixels[index - 1];
       const [x2, y2] = pixels[index];
-      const length = Math.hypot(x2 - x1, y2 - y1);
-      let along = 0;
-      while (along < length) {
-        const position = phase % (on + off);
-        const step = Math.min(position < on ? on - position : on + off - position, length - along);
-        if (position < on && step > 0.2) {
-          const from = along / length;
-          const to = (along + step) / length;
-          pieces.push(piece(x1 + (x2 - x1) * from, y1 + (y2 - y1) * from, x1 + (x2 - x1) * to, y1 + (y2 - y1) * to, 0));
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const length = Math.hypot(dx, dy);
+      if (!Number.isFinite(length) || length === 0) continue;
+      const clip = dy === 0 ? [0, 1] : [-y1 / dy, (height - y1) / dy].sort((a, b) => a - b);
+      const start = Math.max(0, clip[0]) * length;
+      const end = Math.min(1, clip[1]) * length;
+      const visibleLength = end - start;
+      const visiblePhase = (phase + start % period) % period;
+      if (visibleLength > 0 && (dy !== 0 || (y1 >= 0 && y1 <= height))) {
+        // Bound iteration to the visible plot even when an outlier is far offscreen.
+        const firstX = x1 + dx * (start / length);
+        const firstY = Math.max(0, Math.min(height, y1 + dy * (start / length)));
+        const limit = Math.min(visibleLength, Math.hypot(width, height));
+        for (let offset = -visiblePhase; offset < limit; offset += period) {
+          const from = Math.max(0, offset);
+          const to = Math.min(limit, offset + on);
+          if (to - from <= 0.2) continue;
+          pieces.push(piece(firstX + (dx / length) * from, firstY + (dy / length) * from,
+            firstX + (dx / length) * to, firstY + (dy / length) * to, 0));
         }
-        along += step;
-        phase += step;
       }
+      phase = (phase + length % period) % period;
     }
     return pieces;
   }, [points, width, height, xRange.min, xRange.max, yRange.min, yRange.max, lineWidth, dash]);

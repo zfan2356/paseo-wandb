@@ -145,7 +145,13 @@ export type Scalar = z.infer<typeof scalarSchema>;
 
 export const runHistoryRpc = defineRpc({
   name: "wandb.history",
-  input: z.object({ entity: z.string(), project: z.string(), id: z.string() }),
+  input: z.object({
+    entity: z.string(),
+    project: z.string(),
+    id: z.string(),
+    search: z.string().trim().max(200).optional(),
+    systemOnly: z.boolean().optional(),
+  }),
   output: runHistorySchema,
 });
 

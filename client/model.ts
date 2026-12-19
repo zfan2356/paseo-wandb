@@ -77,7 +77,7 @@ export const prefsSchema = z.object({
   smoothing: z.number().min(0).max(0.99),
   xAxis: xAxisSchema,
   logY: z.boolean(),
-  /** Metric names to show; a case-insensitive regular expression or plain text. */
+  /** Case-insensitive substring to match against metric names. */
   search: z.string(),
   /** "", "group", "jobType", or "config.<key>". */
   groupBy: z.string(),

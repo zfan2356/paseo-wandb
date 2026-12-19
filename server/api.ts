@@ -58,7 +58,12 @@ export function appUrl(baseUrl: string): string {
   return baseUrl === DEFAULT_BASE_URL ? "https://wandb.ai" : baseUrl;
 }
 
-export async function graphql<T>(credentials: Credentials, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+export async function graphql<T>(
+  credentials: Credentials,
+  query: string,
+  variables: Record<string, unknown> = {},
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${credentials.baseUrl}/graphql`, {
@@ -70,7 +75,7 @@ export async function graphql<T>(credentials: Credentials, query: string, variab
       },
       body: JSON.stringify({ query, variables }),
       // react-native's global AbortSignal type shadows Node's here; the runtime value is Node's.
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) as RequestInit["signal"],
+      signal: AbortSignal.timeout(timeoutMs) as RequestInit["signal"],
     });
   } catch (error) {
     throw new WandbError(`Could not reach W&B: ${error instanceof Error ? error.message : String(error)}`);
