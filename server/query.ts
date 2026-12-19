@@ -24,7 +24,7 @@ export async function listProjects(_input: RpcInput<typeof projectsRpc>, context
   return { projects: await getProjects(credentials, viewer.entities) };
 }
 
-/** W&B's run filters use MySQL REGEXP, which is already case-insensitive. */
+/** Match literal search text without interpreting regex operators. */
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Numbers and booleans compare as such; anything else is text. */
@@ -79,15 +79,25 @@ const STATE_FILTERS: Record<Exclude<StateFilter, "all">, unknown> = {
   killed: { $in: ["killed", "preempted"] },
 };
 
-function buildFilters(search: string, state: StateFilter, clauses: FilterClause[]): Record<string, unknown> | null {
+function buildFilters({ search, groupSearch, showAllRanks, state, filters }: RpcInput<typeof runsQueryRpc>): Record<string, unknown> | null {
   const all: Record<string, unknown>[] = [];
   const text = search.trim();
   if (text) {
     const pattern = escapeRegex(text);
     all.push({ $or: ["display_name", "name", "group", "jobType"].map((field) => ({ [field]: { $regex: pattern } })) });
   }
+  const group = groupSearch?.trim();
+  if (group) {
+    // Some W&B servers ignore $options: "i". Fold ASCII letters explicitly.
+    const pattern = escapeRegex(group).replace(/[A-Za-z]/g, (letter) => `[${letter.toUpperCase()}${letter.toLowerCase()}]`);
+    all.push({ group: { $regex: pattern } });
+  }
+  // Only opt-in clients hide nonzero rank reporters. Keep ungrouped runs and rank zero.
+  if (showAllRanks === false) {
+    all.push({ $nor: [{ group: { $regex: ".+" }, display_name: { $regex: "^RANK[-_][1-9][0-9]*$" } }] });
+  }
   if (state !== "all") all.push({ state: STATE_FILTERS[state] });
-  for (const clause of clauses) if (clause.field.trim()) all.push(clauseFilter(clause));
+  for (const clause of filters) if (clause.field.trim()) all.push(clauseFilter(clause));
   return all.length ? { $and: all } : null;
 }
 
@@ -112,7 +122,7 @@ function sortOrder({ key, desc }: RunSort): string {
 export async function queryRuns(input: RpcInput<typeof runsQueryRpc>, context: PluginHandlerContext): Promise<RpcOutput<typeof runsQueryRpc>> {
   useHandlerContext(context);
   const credentials = await requireCredentials();
-  const filters = buildFilters(input.search, input.state, input.filters);
+  const filters = buildFilters(input);
   const data = await graphql<{
     project: {
       runs: { totalCount: number | null; edges: { node: RawRun }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } | null;

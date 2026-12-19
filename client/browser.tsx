@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Loading, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   type FilterClause,
@@ -11,15 +11,18 @@ import {
   type RunSort,
   runsQueryRpc,
   type StateFilter,
+  type WandbProject,
   type WandbRun,
 } from "../shared/wandb";
-import { Chip, Field, LineKey, Segmented } from "./controls";
+import { Chip, Field, LineKey, Segmented, Toggle } from "./controls";
 import { MAX_SELECTED, runLabels, type Selection, seriesColor, seriesDash } from "./model";
 import { duration, formatValue, stateColor, useNow } from "./state";
 
 export interface BrowserState {
   /** `entity/project`; the most recently active project when empty. */
   project: string;
+  groupSearch: string;
+  showAllRanks: boolean;
   search: string;
   state: StateFilter;
   /** Includes clauses still being typed; only complete ones are sent. */
@@ -29,6 +32,8 @@ export interface BrowserState {
 
 export const DEFAULT_BROWSER: BrowserState = {
   project: "",
+  groupSearch: "",
+  showAllRanks: false,
   search: "",
   state: "all",
   filters: [],
@@ -124,8 +129,9 @@ function RunRow({
 }) {
   const selected = slot !== null;
   const right = BUILT_IN_SORTS.includes(sortKey) ? (run.headline ? formatValue(run.headline.value) : null) : sortValue(run, sortKey);
+  const rankGroup = /^rank[-_]\d+$/i.test(run.name) && run.group ? run.group : null;
   const meta = [
-    run.group,
+    rankGroup ? label : run.group,
     `${duration((now - Date.parse(run.createdAt)) / 1000)} ago`,
     run.runtime != null ? `ran ${duration(run.runtime)}` : null,
   ].filter(Boolean);
@@ -133,7 +139,7 @@ function RunRow({
     <Pressable
       accessibilityRole="checkbox"
       accessibilityState={{ checked: selected }}
-      accessibilityLabel={`Compare ${label}`}
+      accessibilityLabel={rankGroup ? `Compare ${rankGroup}, ${label}` : `Compare ${label}`}
       onPress={onPress}
       style={{
         flexDirection: "row",
@@ -162,7 +168,7 @@ function RunRow({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: stateColor(run, theme, now) }} />
           <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600", flexShrink: 1 }}>
-            {label}
+            {rankGroup ?? label}
           </Text>
         </View>
         <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
@@ -171,6 +177,64 @@ function RunRow({
       </View>
       {right ? <Text style={{ color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>{right}</Text> : null}
     </Pressable>
+  );
+}
+
+function ProjectPicker({ theme, projects, active, onPick }: {
+  theme: PluginTheme;
+  projects: WandbProject[];
+  active: string;
+  onPick: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
+  const matches = open ? projects.filter(({ project }) => project.toLowerCase().includes(needle)) : [];
+  const close = () => {
+    setOpen(false);
+    setSearch("");
+  };
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Choose project, current project ${active}`}
+        accessibilityState={{ expanded: open }}
+        onPress={() => open ? close() : setOpen(true)}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 8, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}
+      >
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Project</Text>
+        <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{active}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted }}>{open ? "▴" : "▾"}</Text>
+      </Pressable>
+      {open ? (
+        <>
+          <Field theme={theme} label="Search projects by name" placeholder="Search projects by name" value={search} onChange={setSearch} delayMs={0} />
+          <ScrollView key={needle} nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 180, flexGrow: 0 }}>
+            {matches.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>No matching projects.</Text> : null}
+            {matches.map(({ entity, project }) => {
+              const id = `${entity}/${project}`;
+              const selected = id === active;
+              return (
+                <Pressable
+                  key={id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Project ${id}`}
+                  accessibilityState={{ selected }}
+                  onPress={() => {
+                    close();
+                    if (!selected) onPick(id);
+                  }}
+                  style={{ padding: 8, borderRadius: 6, backgroundColor: selected ? theme.colors.surface2 : "transparent" }}
+                >
+                  <Text style={{ color: selected ? theme.colors.accent : theme.colors.foreground, fontSize: 13 }}>{id}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </>
+      ) : null}
+    </View>
   );
 }
 
@@ -194,18 +258,23 @@ export function RunsBrowser({
   const fetchRuns = useRpc(runsQueryRpc);
   const projects = useQuery({ queryKey: ["wandb-projects"], queryFn: () => fetchProjects({}), staleTime: 5 * 60_000, retry: 1 });
   const list = projects.data?.projects ?? [];
-  const active = list.find((project) => `${project.entity}/${project.project}` === state.project) ?? list[0] ?? null;
+  // Deep links can target a project outside the recent projects list.
+  const activeId = state.project || (list.length ? `${list[0].entity}/${list[0].project}` : "");
+  const [entity, project] = activeId.split("/");
+  const groupSearch = state.groupSearch.trim();
   const filters = state.filters.filter((clause) => clause.field.trim() && clause.value.trim());
+  const directSearch = !!state.search.trim() || filters.some(({ field }) => ["name", "display_name"].includes(field.trim()));
+  const showAllRanks = directSearch || state.showAllRanks;
   const sort = state.sort;
   // A key sort is sent once a key is picked; until then the list stays sorted by creation.
   const sentSort = BUILT_IN_SORTS.includes(sort.key) || /^(config|summary)\..+/.test(sort.key) ? sort : { ...sort, key: "created" };
   const runs = useInfiniteQuery({
-    queryKey: ["wandb-runs", active?.entity, active?.project, state.search, state.state, filters, sentSort],
+    queryKey: ["wandb-runs", entity, project, groupSearch, showAllRanks, state.search, state.state, filters, sentSort],
     queryFn: ({ pageParam }) =>
-      fetchRuns({ entity: active!.entity, project: active!.project, search: state.search, state: state.state, filters, sort: sentSort, cursor: pageParam }),
+      fetchRuns({ entity, project, groupSearch, showAllRanks, search: state.search, state: state.state, filters, sort: sentSort, cursor: pageParam }),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.cursor,
-    enabled: active !== null,
+    enabled: !!activeId,
     retry: false,
   });
   const loaded = useMemo(() => runs.data?.pages.flatMap((page) => page.runs) ?? [], [runs.data]);
@@ -227,26 +296,30 @@ export function RunsBrowser({
 
   if (projects.isPending) return <View style={{ height: 120 }}><Loading /></View>;
   if (projects.error) return <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>Could not list projects: {projects.error.message}</Text>;
-  if (!active) return <Text style={muted}>No W&B projects for this account.</Text>;
+  if (!activeId) return <Text style={muted}>No W&B projects for this account.</Text>;
 
   return (
     <View style={{ gap: 12 }}>
-      <ScrollView horizontal style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6 }}>
-        {list.map((project) => {
-          const id = `${project.entity}/${project.project}`;
-          return (
-            <Chip
-              key={id}
-              theme={theme}
-              label={list.some((other) => other.entity !== project.entity) ? id : project.project}
-              selected={project === active}
-              onPress={() => set({ project: id, filters: [], sort: DEFAULT_BROWSER.sort })}
-              accessibilityLabel={`Project ${id}`}
-            />
-          );
-        })}
-      </ScrollView>
+      <ProjectPicker
+        theme={theme}
+        projects={list}
+        active={activeId}
+        onPick={(project) => set({ project, groupSearch: "", filters: [], sort: DEFAULT_BROWSER.sort })}
+      />
+      <Field
+        key={activeId}
+        theme={theme}
+        label="Search groups by name"
+        placeholder="Search groups by name"
+        value={state.groupSearch}
+        onChange={(groupSearch) => set({ project: activeId, groupSearch })}
+      />
       <Field theme={theme} label="Search runs" placeholder="Search name, ID, group, or job type" value={state.search} onChange={(search) => set({ search })} />
+      {directSearch ? (
+        <Text style={muted}>Run searches include all ranks.</Text>
+      ) : (
+        <Toggle theme={theme} label="Show all ranks" value={state.showAllRanks} onChange={(showAllRanks) => set({ showAllRanks })} />
+      )}
       <Segmented
         theme={theme}
         label="State"

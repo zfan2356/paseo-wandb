@@ -184,6 +184,8 @@ export const runsQueryRpc = defineRpc({
     entity: z.string(),
     project: z.string(),
     search: z.string(),
+    groupSearch: z.string().optional(),
+    showAllRanks: z.boolean().optional(),
     state: stateFilterSchema,
     filters: z.array(filterClauseSchema),
     sort: runSortSchema,

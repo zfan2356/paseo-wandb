@@ -47,12 +47,20 @@ export function RunsScreen({ theme, layout, params }: PluginScreenProps) {
   const fetched = useRunsByKey(keys, [...seen.values()].some((run) => keys.includes(run.key) && isLive(run)));
   const rows = useStatusLiveness(rowsFor(keys, fetched.data?.runs, seen));
 
+  useEffect(() => {
+    const project = params.project;
+    if (params.run || params.runs || !project || !/^[^/]+\/[^/]+$/.test(project)) return;
+    setBrowser({ ...DEFAULT_BROWSER, project, groupSearch: params.group ?? "" });
+    setPane("runs");
+  }, [params.project, params.group, params.run, params.runs]);
+
   // Opening the screen for one run shows that run's project and adds the run to the comparison;
   // opening it for several (`runs`, comma-separated) compares just those.
   useEffect(() => {
     const parsed = params.run ? parseRunKey(params.run) : null;
     if (!parsed || !params.run) return;
-    setBrowser({ ...browser, project: `${parsed.entity}/${parsed.project}` });
+    const project = `${parsed.entity}/${parsed.project}`;
+    if (project !== browser.project) setBrowser({ ...browser, project, groupSearch: "" });
     if (!selection.some((entry) => entry.key === params.run)) setSelection(toggleSelection(selection.length >= MAX_SELECTED ? selection.slice(1) : selection, params.run));
     setPane("compare");
   }, [params.run]);
@@ -60,7 +68,8 @@ export function RunsScreen({ theme, layout, params }: PluginScreenProps) {
     const keys = (params.runs ?? "").split(",").filter((key) => parseRunKey(key));
     if (!keys.length) return;
     const parsed = parseRunKey(keys[0])!;
-    setBrowser({ ...browser, project: `${parsed.entity}/${parsed.project}` });
+    const project = `${parsed.entity}/${parsed.project}`;
+    if (project !== browser.project) setBrowser({ ...browser, project, groupSearch: "" });
     setSelection(selectionOf(keys));
     setPane("compare");
   }, [params.runs]);
