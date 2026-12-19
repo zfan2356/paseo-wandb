@@ -1,7 +1,7 @@
 {
   "id": "paseo-wandb",
-  "name": "Weights & Biases runs",
-  "description": "Shows your active Weights & Biases runs in the Paseo sidebar and charts them in a tab beside the agent that started them.",
+  "name": "Weights & Biases Projects",
+  "description": "Follow Weights & Biases projects in the Paseo sidebar and compare runs from searchable projects and training groups.",
   "media": [
     "media/workspace-tab.png",
     "media/popover.png"

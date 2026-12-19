@@ -1,4 +1,4 @@
-import { reporterRank } from "../shared/subscriptions";
+import { NONZERO_RANK_NAME, NONZERO_RANK_SUFFIX, reporterRank } from "../shared/subscriptions";
 import type { RawRun } from "./convert";
 
 /** Exclude workers before W&B applies the page limit. Named suffixes require a group. */
@@ -6,8 +6,8 @@ export function statusFilters(since: string) {
   return JSON.stringify({
     $or: [{ state: "running" }, { state: "pending" }, { heartbeatAt: { $gt: since } }],
     $nor: [
-      { display_name: { $regex: "^RANK[-_]0*[1-9][0-9]*$" } },
-      { group: { $regex: ".+" }, display_name: { $regex: "[-_]RANK[-_]0*[1-9][0-9]*$" } },
+      { display_name: { $regex: NONZERO_RANK_NAME } },
+      { group: { $regex: ".+" }, display_name: { $regex: NONZERO_RANK_SUFFIX } },
     ],
   });
 }

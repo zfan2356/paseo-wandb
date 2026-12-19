@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { NONZERO_RANK_SUFFIX } from "../shared/subscriptions";
 import {
   type FilterClause,
   parseRunKey,
@@ -94,7 +95,7 @@ function buildFilters({ search, groupSearch, showAllRanks, state, filters }: Rpc
   }
   // Only opt-in clients hide nonzero rank reporters. Keep ungrouped runs and rank zero.
   if (showAllRanks === false) {
-    all.push({ $nor: [{ group: { $regex: ".+" }, display_name: { $regex: "^RANK[-_][1-9][0-9]*$" } }] });
+    all.push({ $nor: [{ group: { $regex: ".+" }, display_name: { $regex: NONZERO_RANK_SUFFIX } }] });
   }
   if (state !== "all") all.push({ state: STATE_FILTERS[state] });
   for (const clause of filters) if (clause.field.trim()) all.push(clauseFilter(clause));
