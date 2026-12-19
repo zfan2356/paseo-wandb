@@ -1,0 +1,33 @@
+[destination]
+url = "http://wandb-local.example.internal:8080"
+key_env = "WANDB_LOCAL_API_KEY"
+
+[source.wandb_a]
+kind = "wandb"
+url = "http://wandb-a.example.internal:8080"
+key_env = "WANDB_A_API_KEY"
+
+[source.wandb_b]
+kind = "wandb"
+url = "http://wandb-b.example.internal:8080"
+key_env = "WANDB_B_API_KEY"
+
+[source.swanlab]
+kind = "swanlab"
+url = "https://swanlab.example.internal"
+key_env = "SWANLAB_API_KEY"
+
+[[mapping]]
+source = "wandb_a"
+project = "source-team/training"
+destination = "local-team/wandb-a-training"
+
+[[mapping]]
+source = "wandb_b"
+project = "other-team/training"
+destination = "local-team/wandb-b-training"
+
+[[mapping]]
+source = "swanlab"
+project = "source-team/evaluation"
+destination = "local-team/swanlab-evaluation"
